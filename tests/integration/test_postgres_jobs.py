@@ -421,10 +421,17 @@ class PostgresJobsTests(unittest.TestCase):
             ledger.apply(identity, ExecutionPolicy(), time.time(), lambda state: None)
 
     def test_model_budget_is_shared_and_unknown_usage_is_conservative(self) -> None:
-        pricing = ModelPricing("pricing.v1", 1, 1)
+        pricing = ModelPricing("pricing.v1", 1, 1, 1, 1, 1, 1)
         with psycopg.connect(self.dsn) as connection:
             connection.execute(
                 "INSERT INTO trace_model_budget VALUES (1,15,'pricing.v1',1,1)"
+            )
+            connection.execute(
+                """UPDATE trace_model_budget SET model_id='fixture-model', model_version='v1',
+                   deployment_type='GlobalStandard', max_input_tokens=10000,
+                   input_usd_per_million=0.001, cached_input_usd_per_million=0.001,
+                   cache_write_usd_per_million=0.001, output_usd_per_million=0.001
+                   WHERE id=1"""
             )
             connection.execute(
                 "INSERT INTO trace_model_months SELECT to_char(clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM'), 0"
@@ -445,7 +452,21 @@ class PostgresJobsTests(unittest.TestCase):
             assert job is not None and job.active_attempt_id is not None
             jobs.append(job)
         barrier = threading.Barrier(2)
-        journal = PostgresModelJournal(self.dsn, pricing, monthly_limit_nusd=15)
+        identity = ("fixture-model", "v1", "GlobalStandard")
+        self.assertEqual(
+            PostgresModelJournal.configured_pricing(self.dsn, identity, 10000), pricing
+        )
+        with self.assertRaises(ModelProviderError):
+            PostgresModelJournal.configured_pricing(
+                self.dsn, ("wrong-model", "v1", "GlobalStandard"), 10000
+            )
+        journal = PostgresModelJournal(
+            self.dsn,
+            pricing,
+            monthly_limit_nusd=15,
+            pricing_identity=identity,
+            max_input_tokens=10000,
+        )
 
         def reserve(index: int) -> tuple[dict[str, object], str]:
             job = jobs[index]
@@ -523,7 +544,7 @@ class PostgresJobsTests(unittest.TestCase):
                 "worker_started": True,
                 "request_sent": True,
             },
-            ModelUsage(5, 5),
+            ModelUsage(5, 5, 0, 0),
             True,
             time.time(),
         )

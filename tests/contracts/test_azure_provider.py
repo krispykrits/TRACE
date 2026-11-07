@@ -196,11 +196,23 @@ class AzureContractTests(unittest.TestCase):
     def test_native_payload_is_stateless_bounded_and_separates_auth_from_context(
         self,
     ) -> None:
+        HttpConnection.response = HttpResponse(
+            body=azure_body(
+                usage={
+                    "input_tokens": 23,
+                    "output_tokens": 24,
+                    "input_tokens_details": {
+                        "cached_tokens": 0,
+                        "cache_write_tokens": 23,
+                    },
+                }
+            )
+        )
         reply = self.transport.generate(self.request)
         self.assertIs(reply.request_sent, True)
         result = validate_model_reply(self.request, reply)
         self.assertEqual(result.structured_response(), {"status": "ok"})
-        self.assertEqual(reply.usage, ModelUsage(23, 24))
+        self.assertEqual(reply.usage, ModelUsage(23, 24, 0, 23))
         self.assertEqual(reply.reported_model, "gpt-6-luna")
         native = HttpConnection.instances[0]
         self.assertTrue(native.closed)
@@ -386,6 +398,7 @@ class AzureContractTests(unittest.TestCase):
             setup.write_text(
                 "AZURE_OPENAI_BASE_URL=" + SETTINGS.base_url + "\n"
                 "AZURE_OPENAI_DEPLOYMENT=fixture-deployment\n"
+                "AZURE_OPENAI_MODEL_ID=gpt-6-luna\n"
                 "AZURE_OPENAI_MODEL_VERSION=2026-09-22\n"
                 "AZURE_OPENAI_CONFIGURATION_ID=azure-fixture-v1\n"
                 "AZURE_OPENAI_DEPLOYMENT_TYPE=GlobalStandard\n"

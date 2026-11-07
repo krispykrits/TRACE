@@ -52,6 +52,8 @@ from trace_app.investigation.provider import (
     AdmissionGuard,
     ModelCapabilities,
     ModelConfiguration,
+    ModelErrorCode,
+    ModelProviderError,
     ModelTransport,
 )
 from trace_app.investigation.provider_policy import (
@@ -99,6 +101,13 @@ def create_azure_model_provider(
     execution: ExecutionSession | None = None,
 ) -> PolicyModelProvider:
     """Explicit, policy-gated composition; a missing source authority never defaults."""
+    # The legacy local journal has only the reviewed Luna rate card.
+    if (settings.model_id, settings.model_version, settings.deployment_type) != (
+        "gpt-6-luna",
+        "2026-09-22",
+        "GlobalStandard",
+    ):
+        raise ModelProviderError(ModelErrorCode.CONFIGURATION)
     guard = AdmissionGuard(secrets.token_bytes(32), read_clock)
     transport = AzureResponsesTransport(settings, api_key, guard)
     process = create_model_provider(

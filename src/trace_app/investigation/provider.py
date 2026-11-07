@@ -404,6 +404,10 @@ class ModelPricing:
     version: str
     input_nusd_per_token: int
     output_nusd_per_token: int
+    retail_input_nusd: int | None = None
+    retail_cached_nusd: int | None = None
+    retail_write_nusd: int | None = None
+    retail_output_nusd: int | None = None
 
     def __post_init__(self) -> None:
         _identifier(self.version)
@@ -411,6 +415,20 @@ class ModelPricing:
             type(value) is not int or value <= 0
             for value in (self.input_nusd_per_token, self.output_nusd_per_token)
         ):
+            raise ModelProviderError(ModelErrorCode.CONFIGURATION)
+        retail = (
+            self.retail_input_nusd,
+            self.retail_cached_nusd,
+            self.retail_write_nusd,
+            self.retail_output_nusd,
+        )
+        if any(
+            rate is not None and (type(rate) is not int or rate < 0) for rate in retail
+        ):
+            raise ModelProviderError(ModelErrorCode.CONFIGURATION)
+        if any(
+            rate is not None and rate > self.input_nusd_per_token for rate in retail[:3]
+        ) or (retail[3] is not None and retail[3] > self.output_nusd_per_token):
             raise ModelProviderError(ModelErrorCode.CONFIGURATION)
 
     def estimate(self, input_tokens: int, output_tokens: int) -> int:
@@ -424,16 +442,59 @@ class ModelPricing:
             + output_tokens * self.output_nusd_per_token
         )
 
+    def usage_estimate(self, usage: ModelUsage) -> int | None:
+        rates = (
+            self.retail_input_nusd,
+            self.retail_cached_nusd,
+            self.retail_write_nusd,
+            self.retail_output_nusd,
+        )
+        if any(rate is None for rate in rates) or any(
+            count is None
+            for count in (
+                usage.input_tokens,
+                usage.output_tokens,
+                usage.cached_tokens,
+                usage.cache_write_tokens,
+            )
+        ):
+            return None
+        assert usage.input_tokens is not None and usage.output_tokens is not None
+        assert usage.cached_tokens is not None and usage.cache_write_tokens is not None
+        assert rates[0] is not None and rates[1] is not None
+        assert rates[2] is not None and rates[3] is not None
+        ordinary = usage.input_tokens - usage.cached_tokens - usage.cache_write_tokens
+        if ordinary < 0:
+            raise ModelProviderError(ModelErrorCode.MALFORMED_RESPONSE)
+        return int(
+            ordinary * rates[0]
+            + usage.cached_tokens * rates[1]
+            + usage.cache_write_tokens * rates[2]
+            + usage.output_tokens * rates[3]
+        )
+
 
 @dataclass(frozen=True, slots=True)
 class ModelUsage:
     input_tokens: int | None = None
     output_tokens: int | None = None
+    cached_tokens: int | None = None
+    cache_write_tokens: int | None = None
 
     def __post_init__(self) -> None:
-        for value in (self.input_tokens, self.output_tokens):
+        for value in (
+            self.input_tokens,
+            self.output_tokens,
+            self.cached_tokens,
+            self.cache_write_tokens,
+        ):
             if value is not None and (type(value) is not int or value < 0):
                 raise ModelProviderError(ModelErrorCode.MALFORMED_RESPONSE)
+        if self.input_tokens is not None and (
+            (self.cached_tokens or 0) + (self.cache_write_tokens or 0)
+            > self.input_tokens
+        ):
+            raise ModelProviderError(ModelErrorCode.MALFORMED_RESPONSE)
 
     def to_dict(self) -> dict[str, object]:
         counts = (self.input_tokens, self.output_tokens)
@@ -444,11 +505,16 @@ class ModelUsage:
             if all(value is not None for value in counts)
             else "partial"
         )
-        return {
+        result: dict[str, object] = {
             "availability": availability,
             "input_tokens": self.input_tokens,
             "output_tokens": self.output_tokens,
         }
+        if self.cached_tokens is not None:
+            result["cached_tokens"] = self.cached_tokens
+        if self.cache_write_tokens is not None:
+            result["cache_write_tokens"] = self.cache_write_tokens
+        return result
 
 
 @dataclass(frozen=True, slots=True)

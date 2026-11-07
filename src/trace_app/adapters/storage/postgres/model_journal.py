@@ -23,7 +23,13 @@ class PostgresModelJournal:
     """Require pre-provisioned budget/month records; never assume prior spend is zero."""
 
     def __init__(
-        self, dsn: str, pricing: ModelPricing, *, monthly_limit_nusd: int
+        self,
+        dsn: str,
+        pricing: ModelPricing,
+        *,
+        monthly_limit_nusd: int,
+        pricing_identity: tuple[str, str, str] | None = None,
+        max_input_tokens: int | None = None,
     ) -> None:
         if (
             not dsn
@@ -32,6 +38,57 @@ class PostgresModelJournal:
         ):
             raise ModelProviderError(ModelErrorCode.CONFIGURATION)
         self._dsn, self._pricing, self._limit = dsn, pricing, monthly_limit_nusd
+        self._pricing_identity, self._max_input_tokens = (
+            pricing_identity,
+            max_input_tokens,
+        )
+
+    @staticmethod
+    def _rate_card(
+        row: Any, identity: tuple[str, str, str], max_input_tokens: int
+    ) -> ModelPricing:
+        if (
+            row is None
+            or tuple(
+                row.get(k) for k in ("model_id", "model_version", "deployment_type")
+            )
+            != identity
+            or type(row.get("max_input_tokens")) is not int
+            or row["max_input_tokens"] < max_input_tokens
+        ):
+            raise ModelProviderError(ModelErrorCode.CONFIGURATION)
+        fields = (
+            "input_usd_per_million",
+            "cached_input_usd_per_million",
+            "cache_write_usd_per_million",
+            "output_usd_per_million",
+        )
+        if any(row.get(field) is None for field in fields):
+            raise ModelProviderError(ModelErrorCode.CONFIGURATION)
+        if any(
+            row[field] * 1000 != (row[field] * 1000).to_integral_value()
+            for field in fields
+        ):
+            raise ModelProviderError(ModelErrorCode.CONFIGURATION)
+        values = [int(row[field] * 1000) for field in fields]
+        return ModelPricing(
+            row["pricing"], row["input_rate"], row["output_rate"], *values
+        )
+
+    @classmethod
+    def configured_pricing(
+        cls, dsn: str, identity: tuple[str, str, str], max_input_tokens: int
+    ) -> ModelPricing:
+        try:
+            with connect(dsn, row_factory=dict_row, connect_timeout=5) as connection:
+                row = connection.execute(
+                    "SELECT * FROM trace_model_budget WHERE id=1"
+                ).fetchone()
+                return cls._rate_card(row, identity, max_input_tokens)
+        except ModelProviderError:
+            raise
+        except (psycopg.Error, ValueError, KeyError, TypeError):
+            raise ModelProviderError(ModelErrorCode.CONFIGURATION) from None
 
     @property
     def pricing(self) -> ModelPricing:
@@ -75,13 +132,26 @@ class PostgresModelJournal:
         )
         if (
             config is None
-            or tuple(
-                config[k]
-                for k in ("limit_nusd", "pricing", "input_rate", "output_rate")
+            or (
+                self._pricing_identity is None
+                and tuple(
+                    config[k]
+                    for k in ("limit_nusd", "pricing", "input_rate", "output_rate")
+                )
+                != expected
             )
-            != expected
+            or (
+                self._pricing_identity is not None
+                and config["limit_nusd"] != self._limit
+            )
         ):
             raise ModelProviderError(ModelErrorCode.AUDIT)
+        if self._pricing_identity is not None and (
+            self._max_input_tokens is None
+            or self._rate_card(config, self._pricing_identity, self._max_input_tokens)
+            != self._pricing
+        ):
+            raise ModelProviderError(ModelErrorCode.CONFIGURATION)
         month = connection.execute(
             "SELECT to_char(clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM') AS month"
         ).fetchone()["month"]
@@ -232,10 +302,22 @@ class PostgresModelJournal:
                         usage.input_tokens is not None
                         and usage.output_tokens is not None
                     ):
-                        estimate = self._pricing.estimate(
-                            usage.input_tokens, usage.output_tokens
+                        estimate = (
+                            self._pricing.usage_estimate(usage)
+                            if self._max_input_tokens is None
+                            or usage.input_tokens <= self._max_input_tokens
+                            else None
                         )
-                        charge = estimate
+                        charge = (
+                            estimate
+                            if estimate is not None
+                            else max(
+                                self._nano(previous[budget_column], budget_column),
+                                self._pricing.estimate(
+                                    usage.input_tokens, usage.output_tokens
+                                ),
+                            )
+                        )
                     else:
                         partial = self._pricing.estimate(
                             usage.input_tokens
@@ -266,9 +348,27 @@ class PostgresModelJournal:
                 enriched = {
                     **previous_metadata,
                     **metadata,
-                    "cost_kind": "estimate",
+                    "cost_kind": "estimate" if estimate is not None else "reservation",
                     "pricing_version": self._pricing.version,
                     "currency": "USD",
+                    "pricing_model": (
+                        {
+                            "model_id": self._pricing_identity[0],
+                            "model_version": self._pricing_identity[1],
+                            "deployment_type": self._pricing_identity[2],
+                        }
+                        if self._pricing_identity
+                        else None
+                    ),
+                    "retail_rates_usd_per_million": {
+                        name: None if rate is None else str(Decimal(rate) / 1000)
+                        for name, rate in (
+                            ("input", self._pricing.retail_input_nusd),
+                            ("cached_input", self._pricing.retail_cached_nusd),
+                            ("cache_write", self._pricing.retail_write_nusd),
+                            ("output", self._pricing.retail_output_nusd),
+                        )
+                    },
                     "actual_billed_usd": None,
                     "estimated_cost_usd": None
                     if estimate is None

@@ -63,8 +63,8 @@ class AzureModelSettings:
             valid = False
         if (
             not valid
-            or self.model_id != "gpt-6-luna"
-            or self.deployment_type != "GlobalStandard"
+            or not isinstance(self.deployment_type, str)
+            or not self.deployment_type
         ):
             raise ModelProviderError(ModelErrorCode.CONFIGURATION)
         self.configuration()
@@ -123,9 +123,9 @@ def load_azure_settings(setup: Path, secrets: Path) -> tuple[AzureModelSettings,
         settings = AzureModelSettings(
             values["AZURE_OPENAI_BASE_URL"],
             values["AZURE_OPENAI_DEPLOYMENT"],
-            values.get("AZURE_OPENAI_MODEL_ID", "gpt-6-luna"),
+            values["AZURE_OPENAI_MODEL_ID"],
             values["AZURE_OPENAI_MODEL_VERSION"],
-            values.get("AZURE_OPENAI_CONFIGURATION_ID", "azure-luna-config.v1"),
+            values.get("AZURE_OPENAI_CONFIGURATION_ID", "azure-model-config.v1"),
             values["AZURE_OPENAI_DEPLOYMENT_TYPE"],
         )
         key = credentials.get("AZURE_OPENAI_API_KEY", "")
@@ -147,9 +147,9 @@ def entra_settings(values: dict[str, str]) -> AzureModelSettings:
         return AzureModelSettings(
             values["AZURE_OPENAI_BASE_URL"],
             values["AZURE_OPENAI_DEPLOYMENT"],
-            values.get("AZURE_OPENAI_MODEL_ID", "gpt-6-luna"),
+            values["AZURE_OPENAI_MODEL_ID"],
             values["AZURE_OPENAI_MODEL_VERSION"],
-            values.get("AZURE_OPENAI_CONFIGURATION_ID", "azure-luna-config.v1"),
+            values.get("AZURE_OPENAI_CONFIGURATION_ID", "azure-model-config.v1"),
             values["AZURE_OPENAI_DEPLOYMENT_TYPE"],
         )
     except (KeyError, ValueError):
@@ -266,9 +266,19 @@ class AzureResponsesTransport:
                 request, ModelReply(body.decode("utf-8"))
             ).structured_response()
             usage_value = envelope.get("usage")
+            details = (
+                usage_value.get("input_tokens_details")
+                if isinstance(usage_value, dict)
+                else None
+            )
             usage = (
                 ModelUsage(
-                    usage_value.get("input_tokens"), usage_value.get("output_tokens")
+                    usage_value.get("input_tokens"),
+                    usage_value.get("output_tokens"),
+                    details.get("cached_tokens") if isinstance(details, dict) else None,
+                    details.get("cache_write_tokens")
+                    if isinstance(details, dict)
+                    else None,
                 )
                 if isinstance(usage_value, dict)
                 else ModelUsage()
