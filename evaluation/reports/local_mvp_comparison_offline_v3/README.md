@@ -35,4 +35,4 @@ Integrated p95 measured CLI latency was 18,721.45 ms. Scripted tokens/estimated 
 
 The [20-call failures](https://github.com/krispykrits/TRACE/blob/ccfc3f49af33ab508b4abe3c5eceaab6a98fa612/evaluation/reports/local_mvp_comparison_offline_v1/README.md), [40-call comparison with 0/12 completeness](https://github.com/krispykrits/TRACE/blob/ccfc3f49af33ab508b4abe3c5eceaab6a98fa612/evaluation/reports/local_mvp_comparison_offline_v2/README.md) remain available unchanged in pinned Git history after the owner requested retaining only the latest comparison in the working tree. The separate capacity probe remains retained. Historical rescoring requires each report’s recorded implementation checkout and original artifact bytes. S6 recovery/security/owner handoff and S7 actual Azure comparisons/owner quality review remain separate gates.
 
-[Manifest](manifest.json) · [Scores](scores.json) · [CLI contract](../../../docs/architecture/investigator-cli.md)
+[Manifest](manifest.json) · [Scores](scores.json) · [CLI contract](https://github.com/krispykrits/TRACE/blob/897caecdd1a54e14f0d7f9bbf46ef0423e5abb22/docs/architecture/investigator-cli.md)

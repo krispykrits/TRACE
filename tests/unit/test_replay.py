@@ -7,7 +7,7 @@ import unittest
 from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 
-from trace_app.demo.replay import ReplayConfig, ReplaySession
+from scripts.demo.replay import ReplayConfig, ReplaySession
 from trace_app.evidence.models import EvidenceBundle, EvidenceRecord, SourceAvailability
 
 _MANIFEST = (
