@@ -1,4 +1,4 @@
-"""Synthetic disclosure/isolation probes around the real CLI; no evaluator imports."""
+"""Synthetic disclosure and isolation probes for local investigations."""
 
 from __future__ import annotations
 

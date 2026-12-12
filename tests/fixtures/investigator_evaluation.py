@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from evaluation.runner import _expected
-from trace_app.demo.scenarios import ScenarioConfig, ScenarioSession
+from scripts.demo.scenarios import ScenarioConfig, ScenarioSession
 from trace_app.knowledge.models import canonical, digest
 
 

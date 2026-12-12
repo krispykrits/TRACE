@@ -1,4 +1,4 @@
-"""Composition roots: only this boundary selects application adapters."""
+"""Local composition for offline evaluation and provider checks."""
 
 from __future__ import annotations
 
@@ -25,18 +25,7 @@ from trace_app.adapters.tools.local import (
     LocalToolSources,
     LoggingToolAudit,
 )
-from trace_app.demo.fixtures import CustomerFixture, NotificationFixture, PaymentFixture
-from trace_app.demo.order_workflow import OrderWorkflow
-from trace_app.investigation.assessment_context import (
-    AssessmentBoundaryError,
-    AssessmentContext,
-    ToolCitationResolver,
-)
-from trace_app.investigation.assessment_validation import (
-    AssessmentValidator,
-    SupportReviewReader,
-)
-from trace_app.investigation.bundle import EvidencePackage
+from trace_app.investigation.assessment_validation import SupportReviewReader
 from trace_app.investigation.execution import (
     ExecutionIdentity,
     ExecutionPolicy,
@@ -173,19 +162,6 @@ def create_azure_model_provider_from_files(
     )
 
 
-def create_assessment_validator(
-    package: EvidencePackage,
-    *,
-    scope: ProviderScope,
-    tools: ToolSession,
-    reviews: SupportReviewReader,
-) -> AssessmentValidator:
-    if tools.investigation_id != scope.investigation_id:
-        raise AssessmentBoundaryError("scope_mismatch")
-    context = AssessmentContext.from_package(package, scope)
-    return AssessmentValidator(context, ToolCitationResolver(tools, context), reviews)
-
-
 def create_tool_session(
     *,
     evidence_db: Path,
@@ -251,14 +227,6 @@ def create_search_service(
     reader: CorpusReader, index: IndexGeneration, encoder: Encoder | None = None
 ) -> SearchService:
     return SearchService(reader, index, encoder, scorer=LocalExactScorer())
-
-
-def create_demo_order_workflow() -> OrderWorkflow:
-    return OrderWorkflow(
-        customers=CustomerFixture(),
-        payments=PaymentFixture(),
-        notifications=NotificationFixture(),
-    )
 
 
 def create_local_investigator(

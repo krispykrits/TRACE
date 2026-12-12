@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import unittest
 
-from trace_app.demo.fixtures import CustomerFixture, NotificationFixture, PaymentFixture
-from trace_app.demo.order_workflow import (
+from scripts.demo.fixtures import CustomerFixture, NotificationFixture, PaymentFixture
+from scripts.demo.order_workflow import (
     BoundaryContext,
     DependencyUnavailable,
     OrderInputError,

@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 
 CORE = frozenset({"evidence", "knowledge", "investigation"})
-PACKAGES = CORE | {"adapters", "cli", "runtime", "demo"}
+PACKAGES = CORE | {"adapters", "runtime"}
 ROOT_MODULES = frozenset({"__init__", "bootstrap"})
 FORBIDDEN_RUNTIME_ROOTS = frozenset({"evaluation", "tests", "scripts"})
 NETWORK_ROOTS = frozenset({"http", "urllib", "socket", "ssl"})
@@ -71,9 +71,12 @@ def collect_violations(root: Path) -> list[str]:
         for dependency in imported_modules(
             path.read_text(), module, package=is_package
         ):
-            top = dependency.split(".")[0]
+            top, _, submodule = dependency.partition(".")
+            target = submodule.split(".")[0] if top == "trace_app" else None
             forbidden = (
-                top in FORBIDDEN_RUNTIME_ROOTS or dependency == "<dynamic-import>"
+                top in FORBIDDEN_RUNTIME_ROOTS
+                or target in {"cli", "demo"}
+                or dependency == "<dynamic-import>"
             )
             # External network execution belongs to explicitly selected adapters.
             forbidden |= (
@@ -81,11 +84,6 @@ def collect_violations(root: Path) -> list[str]:
                 and dependency != "urllib.parse"
                 and not dependency.startswith("urllib.parse.")
                 and layer != "adapters"
-            )
-            target = (
-                dependency.split(".")[1]
-                if dependency.startswith("trace_app.")
-                else None
             )
             if layer in CORE:
                 forbidden |= (target is not None and target not in CORE) or (
@@ -96,7 +94,7 @@ def collect_violations(root: Path) -> list[str]:
                     top != "trace_app" and top not in sys.stdlib_module_names
                 )
             elif layer == "adapters":
-                forbidden |= target in {"bootstrap", "cli", "demo"}
+                forbidden |= target == "bootstrap"
                 if relative.parts[:2] == ("adapters", "models"):
                     # Model transports receive prepared text, not citation readers,
                     # assessment acceptance/reviews, workflows/job budgets, or source/tool handles.
@@ -112,10 +110,6 @@ def collect_violations(root: Path) -> list[str]:
                                 "trace_app.investigation.provider_policy."
                             )
                         )
-            elif layer == "demo":
-                forbidden |= target in {"adapters", "bootstrap", "cli"}
-            elif layer == "cli":
-                forbidden |= target == "adapters"
             if forbidden:
                 violations.append(f"{relative}: forbidden dependency {dependency}")
     return sorted(set(violations))

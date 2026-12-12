@@ -41,37 +41,18 @@ def main() -> int:
                 ):
                     raise RuntimeError("Wheel contains a synthetic isolation canary.")
             if any(
-                not (name.startswith("trace_app/") or ".dist-info/" in name)
+                name.startswith(("trace_app/demo/", "trace_app/cli/"))
+                or not (name.startswith("trace_app/") or ".dist-info/" in name)
                 for name in names
             ):
-                raise RuntimeError(
-                    "Wheel contains content outside the runtime package."
-                )
+                raise RuntimeError("Wheel contains non-runtime content.")
             if not {
-                "trace_app/knowledge/search.py",
-                "trace_app/investigation/tools.py",
-                "trace_app/investigation/bundle.py",
-                "trace_app/adapters/tools/local.py",
-                "trace_app/investigation/provider.py",
-                "trace_app/adapters/models/process.py",
-                "trace_app/adapters/models/azure.py",
-                "trace_app/adapters/models/journal.py",
-                "trace_app/investigation/provider_policy.py",
-                "trace_app/investigation/assessment_schema.py",
-                "trace_app/investigation/assessment_context.py",
-                "trace_app/investigation/assessment_validation.py",
-                "trace_app/investigation/execution.py",
-                "trace_app/adapters/storage/sqlite/execution.py",
-                "trace_app/investigation/workflow.py",
-                "trace_app/investigation/reports.py",
-                "trace_app/investigation/local_service.py",
-                "trace_app/adapters/storage/sqlite/reports.py",
-                "trace_app/adapters/sources/local_investigator.py",
-                "trace_app/investigation/workflow_prompt.py",
-                "trace_app/adapters/storage/sqlite/workflow.py",
-                "trace_app/adapters/storage/sqlite/workflow_schema.py",
+                "trace_app/adapters/http/api.py",
+                "trace_app/adapters/hosted.py",
+                "trace_app/adapters/tools/postgres.py",
+                "trace_app/adapters/storage/postgres/schema.sql",
             } <= set(names):
-                raise RuntimeError("Wheel is missing nested runtime modules.")
+                raise RuntimeError("Wheel is missing hosted runtime files.")
         requirements = temporary / "requirements.txt"
         subprocess.run(
             [
@@ -147,7 +128,7 @@ def main() -> int:
         )
         # The deadline worker must also run from the wheel outside the checkout.
         worker = subprocess.run(
-            [str(python), "-I", "-m", "trace_app.adapters.tools.local"],
+            [str(python), "-I", "-m", "trace_app.adapters.tools.postgres"],
             input="{}",
             cwd=temporary,
             env=child_env,

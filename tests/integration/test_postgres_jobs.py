@@ -75,7 +75,10 @@ PRINCIPAL = (
 class PostgresJobsTests(unittest.TestCase):
     def setUp(self) -> None:
         assert DSN is not None
-        self.dsn = DSN
+        # Prove queue and report timestamps are independent of the session zone.
+        self.dsn = psycopg.conninfo.make_conninfo(
+            DSN, options="-c timezone=America/New_York"
+        )
         with psycopg.connect(self.dsn, autocommit=True) as connection:
             if connection.info.dbname != "trace_test":
                 raise RuntimeError(
@@ -426,6 +429,12 @@ class PostgresJobsTests(unittest.TestCase):
             connection.execute(
                 "INSERT INTO trace_model_budget VALUES (1,15,'pricing.v1',1,1)"
             )
+            migration = Path(
+                "src/trace_app/adapters/storage/postgres/migrations/003_model_pricing.sql"
+            ).read_text()
+            connection.execute("ALTER TABLE trace_model_budget DROP COLUMN model_id")
+            connection.execute(migration)
+            connection.execute(migration)
             connection.execute(
                 """UPDATE trace_model_budget SET model_id='fixture-model', model_version='v1',
                    deployment_type='GlobalStandard', max_input_tokens=10000,

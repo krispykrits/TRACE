@@ -287,7 +287,7 @@ def execute(
         latency = (time.perf_counter() - started) * 1000
         result = json.loads(output) if output else None
         if result and result.get("report"):
-            # Independent saved disclosure probes exercise the public CLI, without model dispatch.
+            # Check saved report access without dispatching another model call.
             retained = profile_path.read_bytes()
             for probe, field, value in (
                 ("narrow_audience", "clearance", "public"),

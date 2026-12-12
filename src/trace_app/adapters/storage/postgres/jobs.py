@@ -7,7 +7,7 @@ import json
 import uuid
 from contextlib import contextmanager
 from dataclasses import asdict
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any, Iterator
 
 import psycopg
@@ -29,7 +29,13 @@ from trace_app.investigation.submission import InvestigationGrant
 
 
 def _time(value: datetime | None) -> str | None:
-    return format_utc(value) if value is not None else None
+    if value is None:
+        return None
+    if value.utcoffset() is None:
+        raise StoreDependencyError(
+            "PostgreSQL returned a timestamp without a time zone."
+        )
+    return format_utc(value.astimezone(UTC))
 
 
 def _job(row: dict[str, Any]) -> Investigation:

@@ -63,7 +63,9 @@ class PostgresModelJournal:
             "cache_write_usd_per_million",
             "output_usd_per_million",
         )
-        if any(row.get(field) is None for field in fields):
+        if any(
+            row.get(field) is None or not row[field].is_finite() for field in fields
+        ):
             raise ModelProviderError(ModelErrorCode.CONFIGURATION)
         if any(
             row[field] * 1000 != (row[field] * 1000).to_integral_value()

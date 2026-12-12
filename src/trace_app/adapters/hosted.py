@@ -15,7 +15,6 @@ from trace_app.adapters.models.azure import (
     entra_settings,
     entra_token,
 )
-from trace_app.adapters.models.journal import ModelPricing
 from trace_app.adapters.models.process import ProcessModelProvider
 from trace_app.adapters.sources.authority import (
     LocalEvidenceAuthority,
@@ -38,7 +37,7 @@ from trace_app.investigation.models import (
     Investigation,
     StoreAccessError,
 )
-from trace_app.investigation.provider import AdmissionGuard
+from trace_app.investigation.provider import AdmissionGuard, ModelPricing
 from trace_app.investigation.provider_policy import (
     EvidenceAuthority,
     PolicyModelProvider,

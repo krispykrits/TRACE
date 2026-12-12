@@ -19,7 +19,7 @@ from evaluation.scoring import (
     aggregate_scores,
     score_candidate,
 )
-from trace_app.demo.scenarios import (
+from scripts.demo.scenarios import (
     CASE_IDS,
     SUITE_VERSION,
     ScenarioConfig,
@@ -89,9 +89,11 @@ def _parse(data: bytes) -> object:
 
 
 def _implementation_hashes() -> dict[str, str]:
-    files = sorted((_ROOT / "src/trace_app").rglob("*.py")) + sorted(
-        (_ROOT / "evaluation").glob("*.py")
-    )
+    files = [
+        *sorted((_ROOT / "src/trace_app").rglob("*.py")),
+        *sorted((_ROOT / "scripts/demo").rglob("*.py")),
+        *sorted((_ROOT / "evaluation").glob("*.py")),
+    ]
     return {path.relative_to(_ROOT).as_posix(): _sha(_read(path)) for path in files}
 
 

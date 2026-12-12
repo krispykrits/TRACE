@@ -6,6 +6,7 @@ from dataclasses import asdict, dataclass, field, replace
 from datetime import timedelta
 from typing import Any
 
+from scripts.demo.scenarios import ScenarioConfig, ScenarioSession
 from scripts.demo_integration import AT
 from scripts.demo_investigator import (
     DEMO_POLICY,
@@ -16,7 +17,6 @@ from scripts.demo_investigator import (
 )
 from tests.fixtures.execution import Audit, MemoryLedger
 from tests.fixtures.provider_policy import MemoryJournal
-from trace_app.demo.scenarios import ScenarioConfig, ScenarioSession
 from trace_app.evidence.queries import TrustedQueryContext
 from trace_app.investigation.assessment_context import AssessmentBoundaryError
 from trace_app.investigation.execution import (

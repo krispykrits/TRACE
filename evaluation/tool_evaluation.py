@@ -196,6 +196,7 @@ def run_fixture_checks(fixture: dict[str, Any]) -> dict[str, Any]:
                 *sorted((ROOT / "src/trace_app").rglob("*.py")),
                 Path(__file__).resolve(),
                 ROOT / "scripts/demo_integration.py",
+                *sorted((ROOT / "scripts/demo").rglob("*.py")),
                 ROOT / "uv.lock",
             ]
         },

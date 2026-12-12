@@ -189,7 +189,7 @@ def _score(
 def _missing(case: dict[str, Any], directory: Path, reason: str) -> None:
     from datetime import UTC, datetime
 
-    from trace_app.demo.scenarios import ScenarioConfig, ScenarioSession
+    from scripts.demo.scenarios import ScenarioConfig, ScenarioSession
 
     replay = (
         ScenarioSession(ScenarioConfig(case["case_id"], 17))

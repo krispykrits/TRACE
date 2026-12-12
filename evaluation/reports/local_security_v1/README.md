@@ -13,7 +13,7 @@ make check lint format-check type-check architecture-check test integration pack
 uv run --locked python -m unittest tests.integration.test_local_security -v
 ```
 
-Use the recorded checkout for this evidence. Fresh fixture paths are required; timings may differ. The [security matrix](../../../docs/security/local-mvp-matrix.md) maps each boundary to the exact CLI/provider/tool/corpus/wheel checks. The [probe harness](../../../scripts/local_security_fixture.py) remains outside the installed application.
+Use the recorded checkout for this evidence. Fresh fixture paths are required; timings may differ. The [security matrix](https://github.com/krispykrits/TRACE/blob/a64497b960083cbd4cbcae52fbed12ac240f65d3/docs/security/local-mvp-matrix.md) maps each boundary to the exact CLI/provider/tool/corpus/wheel checks. The [probe harness](https://github.com/krispykrits/TRACE/blob/a64497b960083cbd4cbcae52fbed12ac240f65d3/scripts/local_security_fixture.py) remains outside the installed application.
 
 ## Findings and limits
 
@@ -25,4 +25,4 @@ The canary paths use the unchanged 40-call ceiling and review-required proposals
 
 Python audit hooks instrument the parent, not a complete child filesystem/OS sandbox. Scripted models cannot establish real-model resistance or diagnostic quality. Trusted filesystem/composition does not authenticate an operational owner or tenant, supply real-source retention rights, erase prior authorized copies, cancel remote charges or accept the independent Operational Pilot. Any unexpected critical disclosure/authority regression still blocks S6 readiness.
 
-[Security tests](../../../tests/integration/test_local_security.py) · [Saved CLI checks](../../../tests/integration/test_investigator_cli.py) · [Security guide](../../../docs/security/README.md)
+[Security tests](https://github.com/krispykrits/TRACE/blob/a64497b960083cbd4cbcae52fbed12ac240f65d3/tests/integration/test_local_security.py) · [Saved CLI checks](https://github.com/krispykrits/TRACE/blob/a64497b960083cbd4cbcae52fbed12ac240f65d3/tests/integration/test_investigator_cli.py) · [Security guide](https://github.com/krispykrits/TRACE/blob/a64497b960083cbd4cbcae52fbed12ac240f65d3/docs/security/README.md)
