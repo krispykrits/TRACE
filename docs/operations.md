@@ -43,4 +43,15 @@ The [publisher](../.github/workflows/publish-image.yml) checks the merged PR, pu
 | Report unavailable | Check status, current grants, source revision and review bindings. Use the protected API for inspection. |
 | Release regression | Stop promotion, check schema compatibility, select a previously approved digest in the platform workflow and verify both deployments. Preserve job and spending records. |
 
-Use `kubectl -n trace logs deployment/trace-worker --since=30m` with appropriate access. Avoid sharing raw logs or private artifacts. Hosted restore, rollback, telemetry and teardown evidence are tracked in [#59](https://github.com/krispykrits/TRACE/issues/59), [#60](https://github.com/krispykrits/TRACE/issues/60) and [#108](https://github.com/krispykrits/TRACE/issues/108).
+To trace one job with authorized cluster access, set `ID` to its investigation ID. Query both workloads and compare `image_digest` during rollouts.
+
+```sh
+kubectl -n trace logs -l 'app in (trace-api,trace-worker)' --since=30m --tail=-1 |
+  jq -Rrc --arg id "$ID" 'fromjson? | select(.investigation_id == $id)'
+```
+
+Match `api.request` to `worker.job.started` by investigation ID. Group `workflow.phase` and `execution.call` by `attempt_id`. The `call_id` joins the execution ledger and the model journal's `request_id`. A dispatch event alone cannot confirm receipt. Missing usage or cost stays unknown. Check `worker.job.finished` against persisted status.
+
+On a queue outage the worker retries polling with a capped delay. On termination it drains the current attempt. After `worker.lease.expired` or `worker.outcome.unknown`, check the job and model reservation before any new submission.
+
+Avoid sharing raw logs or private artifacts. Hosted restore, rollback, telemetry and teardown evidence are tracked in [#59](https://github.com/krispykrits/TRACE/issues/59), [#60](https://github.com/krispykrits/TRACE/issues/60) and [#108](https://github.com/krispykrits/TRACE/issues/108).

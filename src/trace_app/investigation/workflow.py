@@ -485,6 +485,16 @@ class BoundedInvestigation:
             "Investigation workflow finished.",
             extra={
                 "event": "workflow.finished",
+                "execution_configuration_id": self.execution.policy.configuration_id,
+                "evidence_status": package.status if package else None,
+                "timeline_truncated": package.data["timeline"]["truncated"]
+                if package and package.data
+                else None,
+                "knowledge_omitted": len(
+                    package.data["knowledge"]["context"]["omitted"]
+                )
+                if package and package.data
+                else None,
                 "workflow_version": WORKFLOW_VERSION,
                 "investigation_id": self.scope.investigation_id,
                 "attempt_id": self.execution.identity.attempt_id,

@@ -3,14 +3,16 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import json
+import logging
 import os
 import tempfile
 import threading
 import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -61,6 +63,7 @@ from trace_app.investigation.provider_policy import (
 from trace_app.investigation.tools import ToolCall, ToolPayload, ToolPolicy, ToolScope
 from trace_app.investigation.worker import InvestigationWorker
 from trace_app.knowledge.models import canonical
+from trace_app.runtime.logging import configure_logging
 
 DSN = os.environ.get("TRACE_TEST_POSTGRES_DSN")
 PRINCIPAL = (
@@ -212,15 +215,42 @@ class PostgresJobsTests(unittest.TestCase):
                     time.sleep(1.3)
                 return execute(backend, call, scope, policy, timeout_ms=timeout_ms)
 
+            logs = io.StringIO()
+            configure_logging(stream=logs, hosted=True)
+            self.addCleanup(logging.getLogger("trace_app").handlers.clear)
             with (
-                self.assertLogs("trace_app.worker", level="INFO") as worker_logs,
                 patch.object(ExecutionSession, "dispatch", slow_dispatch),
                 patch.object(PostgresToolBackend, "execute", slow_execute),
             ):
                 self.assertTrue(worker.run_once())
-            self.assertTrue(
-                any("job_completed" in entry for entry in worker_logs.output)
+            events = [json.loads(line) for line in logs.getvalue().splitlines()]
+            first, last = events[0], events[-1]
+            self.assertEqual(first["event"], "worker.job.started")
+            self.assertGreaterEqual(first["queue_wait_ms"], 0)
+            self.assertEqual(
+                (last["event"], last["execution_status"]),
+                ("worker.job.finished", "completed"),
             )
+            self.assertEqual(
+                {e["investigation_id"] for e in events}, {job.investigation_id}
+            )
+            self.assertEqual(
+                {e["correlation_id"] for e in events},
+                {"worker-" + job.investigation_id},
+            )
+            self.assertEqual({e["attempt_id"] for e in events}, {first["attempt_id"]})
+            self.assertIn("gathering", [e.get("phase") for e in events])
+            finished = next(e for e in events if e["event"] == "workflow.finished")
+            self.assertIsInstance(finished["knowledge_omitted"], int)
+            self.assertNotIn("chunk-", logs.getvalue())
+            calls = [e for e in events if e["event"] == "execution.call"]
+            with psycopg.connect(self.dsn) as db:
+                saved = db.execute(
+                    "SELECT call_id, metadata::jsonb->>'outcome' FROM trace_execution_calls WHERE investigation_id=%s",
+                    (job.investigation_id,),
+                ).fetchall()
+            self.assertTrue(saved)
+            self.assertCountEqual([(e["call_id"], e["outcome"]) for e in calls], saved)
             self.assertEqual(delayed, {"dispatch": True, "execute": True})
             completed = self.store.get_investigation(
                 job.investigation_id, access_scope=profile.evidence.access_scope
@@ -300,18 +330,48 @@ class PostgresJobsTests(unittest.TestCase):
             jobs = list(pool.map(lambda _: claim(), range(2)))
         claimed = [job for job in jobs if job is not None]
         self.assertEqual(len(claimed), 1)
+        attempt = claimed[0].active_attempt_id
+        assert attempt is not None
+        identity = ExecutionIdentity(ids[0], attempt, "worker-" + ids[0], "scope:a")
+        PostgresWorkflowStore(self.dsn).start(identity, at=self.now)
         with psycopg.connect(self.dsn) as connection:
             connection.execute(
                 "UPDATE trace_jobs SET lease_until=clock_timestamp() - interval '1 second' WHERE investigation_id=%s",
                 (ids[0],),
             )
+            connection.execute("INSERT INTO trace_model_months VALUES ('2026-01', 0)")
+            connection.execute(
+                "INSERT INTO trace_model_attempts VALUES ('pending', %s, '2026-01', 0.01, 0.01, 'reserved', '{}', false)",
+                (ids[0],),
+            )
+        with self.assertRaises(StoreStateError):
+            PostgresWorkflowStore(self.dsn).fail(identity, "timeout", at=self.now)
+        with self.assertRaises(StoreStateError):
+            self.store.finish_attempt(claimed[0], fallback="failed")
+        with self.assertLogs("trace_app.worker") as logs:
+            self.assertIsNone(PostgresJobs(self.dsn).claim(lease_seconds=60))
+        self.assertEqual(vars(logs.records[0])["attempt_id"], attempt)
+        self.assertEqual(vars(logs.records[0])["event"], "worker.lease.expired")
         self.assertIsNone(self.store.claim(lease_seconds=60))
+        with psycopg.connect(self.dsn) as connection:
+            state = connection.execute(
+                """SELECT a.outcome, w.outcome, w.failure_code, m.outcome, m.budgeted_usd
+                FROM trace_job_attempts a JOIN trace_workflow_runs w USING (attempt_id)
+                JOIN trace_model_attempts m ON m.scope_id=a.investigation_id
+                WHERE a.attempt_id=%s""",
+                (attempt,),
+            ).fetchone()
+        self.assertEqual(
+            state,
+            ("interrupted", "failed", "outcome_unknown", "reserved", Decimal("0.01")),
+        )
         failed = self.store.get_investigation(ids[0], access_scope="scope:a")
         self.assertEqual(
             (failed.status, failed.failure_code), ("failed", "outcome_unknown")
         )
-        with self.assertRaises(StoreStateError):
-            self.store.fail(claimed[0], failure_code="failed")
+        self.assertEqual(
+            self.store.finish_attempt(claimed[0], fallback="failed"), failed
+        )
 
     def test_cancel_is_idempotent_and_prevents_claim(self) -> None:
         request = InvestigationRequest(
@@ -332,6 +392,25 @@ class PostgresJobsTests(unittest.TestCase):
                 "cancelled",
             )
         self.assertIsNone(self.store.claim(lease_seconds=60))
+
+        self.store.submit(replace(request, submission_key="running"), at=self.now)
+        active = self.store.claim(lease_seconds=60)
+        assert active is not None and active.active_attempt_id is not None
+        identity = ExecutionIdentity(
+            active.investigation_id, active.active_attempt_id, "correlation", "scope:a"
+        )
+        PostgresWorkflowStore(self.dsn).start(identity, at=self.now)
+        self.store.cancel(active.investigation_id, access_scope="scope:a", at=self.now)
+        result = self.store.finish_attempt(active, fallback="executor_incomplete")
+        self.assertEqual(result.status, "cancelled")
+        with psycopg.connect(self.dsn) as connection:
+            self.assertEqual(
+                connection.execute(
+                    "SELECT outcome FROM trace_workflow_runs WHERE attempt_id=%s",
+                    (active.active_attempt_id,),
+                ).fetchone(),
+                ("cancelled",),
+            )
 
     def test_revoked_submitter_cannot_be_claimed(self) -> None:
         request = InvestigationRequest(

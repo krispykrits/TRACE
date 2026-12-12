@@ -2,12 +2,17 @@
 
 from __future__ import annotations
 
+import logging
 import os
+import sys
+import time
+import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Annotated, Callable, Protocol
+from typing import Annotated, Awaitable, Callable, Protocol
 
-from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
+from fastapi.responses import JSONResponse
 from psycopg.conninfo import conninfo_to_dict
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -31,6 +36,7 @@ from trace_app.investigation.submission import (
     InvestigationGrant,
     InvestigationSubmission,
 )
+from trace_app.runtime.logging import configure_logging
 
 
 class Authenticator(Protocol):
@@ -56,7 +62,8 @@ class APIContext:
     grant: InvestigationGrant
 
 
-def _response(job: Investigation) -> dict[str, object]:
+def _response(request: Request, job: Investigation) -> dict[str, object]:
+    request.state.job = job
     return {
         "investigation_id": job.investigation_id,
         "status": job.status,
@@ -78,6 +85,46 @@ def create_app(
     report_for: Callable[[Principal, str, str], object] | None = None,
 ) -> FastAPI:
     app = FastAPI(title="TRACE API", docs_url=None, redoc_url=None, openapi_url=None)
+
+    @app.middleware("http")
+    async def trace_request(
+        request: Request, call_next: Callable[[Request], Awaitable[Response]]
+    ) -> Response:
+        started = time.monotonic()
+        try:
+            response = await call_next(request)
+        except Exception:
+            # Prevent the ASGI server from logging raw dependency exceptions.
+            response = JSONResponse(
+                {"detail": "Internal server error."}, status_code=500
+            )
+        operation = getattr(request.scope.get("route"), "name", "unmatched")
+        if operation != "health" or response.status_code >= 400:
+            request_id = uuid.uuid4().hex
+            fields: dict[str, object] = {
+                "event": "api.request",
+                "operation": operation,
+                "request_id": request_id,
+                "correlation_id": request_id,
+                "http_status": response.status_code,
+                "duration_ms": round((time.monotonic() - started) * 1000),
+            }
+            # Use the authorized database result, never an ID from an untrusted URL.
+            job = getattr(request.state, "job", None)
+            if job is not None and response.status_code < 400:
+                fields.update(
+                    investigation_id=job.investigation_id,
+                    attempt_id=job.active_attempt_id,
+                    correlation_id="worker-" + job.investigation_id,
+                    execution_status=job.status,
+                )
+            logging.getLogger("trace_app.api").log(
+                logging.ERROR if response.status_code >= 500 else logging.INFO,
+                "Investigation request finished.",
+                extra=fields,
+            )
+            response.headers["X-Request-ID"] = request_id
+        return response
 
     def current_context(
         authorization: Annotated[str | None, Header()] = None,
@@ -107,13 +154,15 @@ def create_app(
 
     @app.post("/investigations", status_code=202)
     def submit(
-        body: SubmitRequest, context: APIContext = Depends(current_context)
+        request: Request,
+        body: SubmitRequest,
+        context: APIContext = Depends(current_context),
     ) -> dict[str, object]:
         try:
             job = submission_for(context.principal).submit(
                 context.grant, **body.model_dump(), at=datetime.now(UTC)
             )
-            return _response(job)
+            return _response(request, job)
         except StoreAccessError:
             raise HTTPException(403, "Access denied.") from None
         except StoreConflictError:
@@ -125,11 +174,14 @@ def create_app(
 
     @app.get("/investigations/{investigation_id}")
     def read(
-        investigation_id: str, context: APIContext = Depends(current_context)
+        request: Request,
+        investigation_id: str,
+        context: APIContext = Depends(current_context),
     ) -> dict[str, object]:
         try:
             return _response(
-                submission_for(context.principal).read(context.grant, investigation_id)
+                request,
+                submission_for(context.principal).read(context.grant, investigation_id),
             )
         except (StoreAccessError, StoreInputError):
             raise HTTPException(404, "Investigation not found.") from None
@@ -138,13 +190,16 @@ def create_app(
 
     @app.post("/investigations/{investigation_id}/cancel")
     def cancel(
-        investigation_id: str, context: APIContext = Depends(current_context)
+        request: Request,
+        investigation_id: str,
+        context: APIContext = Depends(current_context),
     ) -> dict[str, object]:
         try:
             return _response(
+                request,
                 submission_for(context.principal).cancel(
                     context.grant, investigation_id, at=datetime.now(UTC)
-                )
+                ),
             )
         except (StoreAccessError, StoreInputError):
             raise HTTPException(404, "Investigation not found.") from None
@@ -155,10 +210,14 @@ def create_app(
 
     @app.get("/investigations/{investigation_id}/report")
     def report(
-        investigation_id: str, context: APIContext = Depends(current_context)
+        request: Request,
+        investigation_id: str,
+        context: APIContext = Depends(current_context),
     ) -> dict[str, object]:
         try:
-            submission_for(context.principal).read(context.grant, investigation_id)
+            request.state.job = submission_for(context.principal).read(
+                context.grant, investigation_id
+            )
             if report_for is None:
                 raise StoreDependencyError("Report source is unavailable.")
             reader = report_for(
@@ -185,6 +244,7 @@ def app_factory() -> FastAPI:
         PostgresInvestigatorProfile,
     )
 
+    configure_logging(stream=sys.stdout, hosted=True)
     if os.environ.get("TRACE_POSTGRES_AUTH") != "entra":
         raise ValueError("Hosted PostgreSQL requires Entra authentication.")
     dsn = os.environ["TRACE_POSTGRES_DSN"]

@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import uuid
 from contextlib import contextmanager
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import UTC, datetime
 from typing import Any, Iterator
 
@@ -246,27 +247,32 @@ class PostgresJobs:
                 "A targeted claim requires both an investigation and a scope."
             )
         with self._connection() as connection:
-            connection.execute(
+            denied = connection.execute(
                 """UPDATE trace_jobs AS j SET status='failed', failure_code='access_denied',
                 finished_at=clock_timestamp() WHERE j.status='queued' AND NOT EXISTS (
                     SELECT 1 FROM trace_principal_grants AS g
                     WHERE g.tenant_id=j.submitted_tenant AND g.object_id=j.submitted_object
                     AND g.access_scope=j.access_scope AND g.environment=j.environment
                     AND j.service=ANY(g.services) AND 'submit'=ANY(g.actions)
-                )"""
-            )
-            # Never replay an expired attempt: a provider call may have occurred.
-            stale = connection.execute(
-                """UPDATE trace_jobs SET status='failed', failure_code='outcome_unknown',
-                finished_at=clock_timestamp(), active_attempt_id=NULL, lease_until=NULL
-                WHERE status='running' AND lease_until <= clock_timestamp()
-                RETURNING investigation_id"""
+                ) RETURNING investigation_id"""
             ).fetchall()
-            for item in stale:
+            # Abandon stale attempts atomically without releasing model reservations.
+            stale = connection.execute(
+                """WITH expired AS (
+                    UPDATE trace_jobs SET status='failed', failure_code='outcome_unknown',
+                    finished_at=clock_timestamp(), active_attempt_id=NULL, lease_until=NULL
+                    WHERE status='running' AND lease_until <= clock_timestamp()
+                    RETURNING investigation_id
+                )
+                UPDATE trace_job_attempts a SET outcome='interrupted', finished_at=clock_timestamp()
+                FROM expired e WHERE a.investigation_id=e.investigation_id AND a.outcome='running'
+                RETURNING a.investigation_id, a.attempt_id"""
+            ).fetchall()
+            if stale:
                 connection.execute(
-                    """UPDATE trace_job_attempts SET outcome='interrupted', finished_at=clock_timestamp()
-                    WHERE investigation_id=%s AND outcome='running'""",
-                    (item["investigation_id"],),
+                    """UPDATE trace_workflow_runs SET phase='failed', outcome='failed',
+                    failure_code='outcome_unknown' WHERE attempt_id=ANY(%s)""",
+                    ([item["attempt_id"] for item in stale],),
                 )
             row = connection.execute(
                 """SELECT * FROM trace_jobs WHERE status='queued'
@@ -274,32 +280,69 @@ class PostgresJobs:
                 ORDER BY created_at, investigation_id LIMIT 1 FOR UPDATE SKIP LOCKED""",
                 (investigation_id, investigation_id, access_scope),
             ).fetchone()
-            if row is None:
-                return None
-            attempt = connection.execute(
-                """INSERT INTO trace_job_attempts (investigation_id, lease_until, outcome)
-                VALUES (%s, clock_timestamp() + (%s * interval '1 second'), 'running') RETURNING *""",
-                (row["investigation_id"], lease_seconds),
-            ).fetchone()
-            row = connection.execute(
-                """UPDATE trace_jobs SET status='running', attempt_count=1, active_attempt_id=%s,
-                lease_until=%s WHERE investigation_id=%s RETURNING *""",
-                (
-                    attempt["attempt_id"],
-                    attempt["lease_until"],
-                    row["investigation_id"],
-                ),
-            ).fetchone()
-            return _job(row)
+            claimed = None
+            if row is not None:
+                attempt = connection.execute(
+                    """INSERT INTO trace_job_attempts (investigation_id, lease_until, outcome)
+                    VALUES (%s, clock_timestamp() + (%s * interval '1 second'), 'running') RETURNING *""",
+                    (row["investigation_id"], lease_seconds),
+                ).fetchone()
+                row = connection.execute(
+                    """UPDATE trace_jobs SET status='running', attempt_count=1, active_attempt_id=%s,
+                    lease_until=%s WHERE investigation_id=%s RETURNING *""",
+                    (
+                        attempt["attempt_id"],
+                        attempt["lease_until"],
+                        row["investigation_id"],
+                    ),
+                ).fetchone()
+                waited = attempt["started_at"] - row["created_at"]
+                claimed = replace(
+                    _job(row),
+                    queue_wait_ms=max(0, round(waited.total_seconds() * 1000)),
+                )
+        # Emit only committed transitions, including polls that found no new work.
+        for item in denied + stale:
+            logging.getLogger("trace_app.worker").warning(
+                "Queue closed an investigation.",
+                extra={
+                    "event": "worker.lease.expired"
+                    if "attempt_id" in item
+                    else "worker.job.rejected",
+                    "failure_code": "outcome_unknown"
+                    if "attempt_id" in item
+                    else "access_denied",
+                    "correlation_id": "worker-" + item["investigation_id"],
+                    **item,
+                },
+            )
+        return claimed
 
-    def fail(self, job: Investigation, *, failure_code: str) -> None:
-        _identifier("failure_code", failure_code)
+    def finish_attempt(self, job: Investigation, *, fallback: str) -> Investigation:
+        """Read the committed result or fail an unpublished, still-owned attempt."""
+        _identifier("failure_code", fallback)
         with self._connection() as connection:
+            row = connection.execute(
+                """SELECT j.* FROM trace_jobs j JOIN trace_job_attempts a USING (investigation_id)
+                WHERE j.investigation_id=%s AND a.attempt_id=%s FOR UPDATE OF j""",
+                (job.investigation_id, job.active_attempt_id),
+            ).fetchone()
+            if row is None:
+                raise StoreStateError("Unknown attempt.")
+            if row["status"] == "cancelled":
+                # The API may cancel a job, but only the worker can close the workflow.
+                connection.execute(
+                    """UPDATE trace_workflow_runs SET outcome='cancelled'
+                    WHERE attempt_id=%s AND outcome IS NULL""",
+                    (job.active_attempt_id,),
+                )
+            if row["status"] in ("completed", "failed", "cancelled", "expired"):
+                return _job(row)
             row = connection.execute(
                 """UPDATE trace_jobs SET status='failed', failure_code=%s, finished_at=clock_timestamp(),
                 active_attempt_id=NULL, lease_until=NULL WHERE investigation_id=%s AND status='running'
-                AND active_attempt_id=%s AND lease_until > clock_timestamp() RETURNING investigation_id""",
-                (failure_code, job.investigation_id, job.active_attempt_id),
+                AND active_attempt_id=%s AND lease_until > clock_timestamp() RETURNING *""",
+                (fallback, job.investigation_id, job.active_attempt_id),
             ).fetchone()
             if row is None:
                 raise StoreStateError("Attempt is no longer active.")
@@ -307,3 +350,9 @@ class PostgresJobs:
                 "UPDATE trace_job_attempts SET outcome='failed', finished_at=clock_timestamp() WHERE attempt_id=%s",
                 (job.active_attempt_id,),
             )
+            connection.execute(
+                """UPDATE trace_workflow_runs SET phase='failed',outcome='failed',
+                failure_code=%s WHERE attempt_id=%s""",
+                (fallback, job.active_attempt_id),
+            )
+            return _job(row)

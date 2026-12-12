@@ -8,4 +8,4 @@ RUN uv sync --locked --no-dev && useradd --uid 10001 --no-create-home --shell /u
 ENV PATH="/app/.venv/bin:$PATH" PYTHONUNBUFFERED=1
 USER 10001:10001
 EXPOSE 8000
-CMD ["uvicorn", "trace_app.adapters.http.api:app_factory", "--factory", "--host", "0.0.0.0", "--port", "8000"]
+CMD ["uvicorn", "trace_app.adapters.http.api:app_factory", "--factory", "--no-access-log", "--host", "0.0.0.0", "--port", "8000"]
