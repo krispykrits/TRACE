@@ -38,7 +38,7 @@ class ArchitectureTests(unittest.TestCase):
             ],
             "investigation/tools.py": [
                 "from trace_app.adapters.tools.local import LocalToolBackend",
-                "from trace_app.demo.replay import ReplaySession",
+                "from scripts.demo.replay import ReplaySession",
             ],
             "investigation/bundle.py": [
                 "import evaluation.tool_evaluation",
@@ -97,11 +97,10 @@ class ArchitectureTests(unittest.TestCase):
                 "from tests.fixtures.model_provider import FakeModelTransport",
             ],
             "cli/commands.py": [
-                "from trace_app.adapters.storage import sqlite",
-                "import http.client",
+                "from trace_app.bootstrap import create_search_service"
             ],
             "runtime/settings.py": ["import sklearn"],
-            "demo/replay.py": ["import evaluation"],
+            "demo/replay.py": ["import json"],
             "new_feature.py": ["import os"],
         }
         with tempfile.TemporaryDirectory() as directory:
@@ -121,7 +120,6 @@ class ArchitectureTests(unittest.TestCase):
             files = {
                 "knowledge/service.py": "from .ports import Encoder\nfrom trace_app.evidence.models import EvidenceRecord",
                 "bootstrap.py": "from trace_app.adapters.retrieval.exact_scoring import LocalExactScorer",
-                "cli/commands.py": "from trace_app.bootstrap import create_search_service",
                 "adapters/models/process.py": "from trace_app.investigation.provider import ModelRequest\nfrom trace_app.runtime.logging import configure_logging",
                 "adapters/models/journal.py": "from trace_app.investigation.provider_policy import Redaction",
                 "adapters/models/azure.py": "import http.client\nimport ssl",

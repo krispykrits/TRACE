@@ -32,7 +32,7 @@ VERSION = "local-mvp-comparison.v2"
 
 
 def capture(case: str) -> dict[str, Any]:
-    from trace_app.demo.scenarios import ScenarioConfig, ScenarioSession
+    from scripts.demo.scenarios import ScenarioConfig, ScenarioSession
 
     snapshot = (
         ScenarioSession(ScenarioConfig(case, 17))

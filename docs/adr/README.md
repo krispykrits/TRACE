@@ -1,34 +1,30 @@
-# Architecture decision records
+# Decision history
 
-Use [the template](template.md) for a consequential decision. Record the owner, evidence, alternatives and a concrete condition for revisiting it. Implementation notes belong near the code they describe.
+These records describe decisions at the time they were made. See the [current architecture](../architecture.md) and [delivery plan](../planning/capstone-project-plan.md) for implementation and sequencing. The operator CLI was retired in [PR #104](https://github.com/krispykrits/TRACE/pull/104). Azure superseded AWS. SQLite is limited to local evaluation and tests while [#57](https://github.com/krispykrits/TRACE/issues/57) remains open.
 
-| ADR | Decision | Status |
-| --- | --- | --- |
-| [0001](0001-repository-runtime-and-local-tooling.md) | One modular TRACE repository, CPython 3.12/Linux and locked uv environment | Accepted foundation; dependency and integration choices remain gated |
-| [0004](0004-synchronous-synthetic-order-workflow.md) | Synchronous in-process Order–Payment demo with fixture boundaries | Accepted for scoped synthetic Sprint 2 path |
-| [0005](0005-sqlite-local-postgresql-rds-cloud.md) | Local SQLite then managed PostgreSQL state | RDS hosting superseded by ADR 0015; Local SQLite/PostgreSQL semantics retained |
-| [0006](0006-pgvector-cloud-retrieval-storage.md) | PostgreSQL/pgvector for cloud vector storage | RDS hosting superseded by ADR 0015; retrieval/authorization gates retained |
-| [0007](0007-synthetic-evidence-identity-and-isolation.md) | Stable synthetic evidence identity and evaluator isolation | Accepted with merged issue #8 implementation |
-| [0008](0008-local-corpus-generations-and-source-policy.md) | Local corpus generations, adapted chunk provenance and current source policy | Accepted with merged issue #15 implementation |
-| [0009](0009-local-exact-knowledge-retrieval.md) | Pinned optional CPU embeddings, exact retrieval and development-selected lexical default | Accepted with merged issue #16 implementation |
-| [0010](0010-capability-packages-and-adapter-boundaries.md) | Capability packages, adapters/composition and automatic import/wheel verification | Accepted in #46 / PR #47 |
-| [0011](0011-read-only-tool-execution.md) | Fixed read-only tool catalog, readonly sources and deadline-isolated execution | Accepted in #18 / PR #48 |
-| [0012](0012-model-provider-contract-and-bounded-call.md) | Provider-neutral model contract and bounded execution; Azure AI Foundry / GPT-6 Luna and per-request transmission controls | Accepted for Local MVP synthetic provider use after #34 closure / merged PR #51; operational source/identity/retention gates remain separate |
-| [0013](0013-assessment-validation-and-support-review.md) | Strict v2 assessments, current citations and independent protected support review | Accepted in #35 / merged PR #52 for Local MVP; frozen v1 scoring remains unchanged |
-| [0014](0014-durable-investigation-budgets.md) | Shared durable model/tool admission, usage reservations and content-free cost estimates | Accepted in #36 / merged PR #53 for the Local MVP enabler; distributed cloud admission remains #57 acceptance |
-| [0015](0015-azure-aks-cloud-deployment.md) | Azure/containers/AKS, shared PostgreSQL/pgvector, Workload Identity and Azure telemetry | Owner-selected direction; #55-#60 design/implementation/acceptance pending |
-| [0016](0016-bounded-investigation-and-private-publication.md) | Fixed evidence-first workflow, complete repeated admission and private atomic publication | Accepted in #37 / merged PR #62; local inspection added in #38 / PR #82 |
-| [0017](0017-dotnet-testbed-and-json-first-evidence.md) | Independent .NET Order/Payment testbed, JSON-first then live Azure source ingestion and owner-led investigation | Accepted owner direction; #69-#76 implementation/usefulness pending |
-| [0018](0018-flexible-ml-and-ranked-response-options.md) | Use-case-appropriate evaluated ML and ranked incident-response options with an explicit recommendation | Accepted owner direction, 2026-10-15; ML/response implementation and acceptance pending |
-| [0019](0019-local-cli-and-saved-report-access.md) | Local CLI, durable dependency bindings and current-authority saved disclosure | Accepted for #38 through merged PR #82; operational identity remains gated |
-| [0020](0020-investigator-evaluation-and-artifact-isolation.md) | Actual-output scoring, observed-only child and frozen private review artifacts | Proposed in #39; owner review pending |
-| [0021](0021-interactive-platform-and-repository-boundaries.md) | API/worker, repository ownership, PostgreSQL dispatch and flexible source adapters | Accepted owner direction, 2026-10-15; S7 refinement and implementation pending; supersedes prior single-repository/CLI-first hosted direction |
-| [0022](0022-sprint-06-readiness-and-sprint-07-diagnostics.md) | S6 local readiness/handoff, S7 actual Azure diagnostics and owner quality acceptance | Accepted owner delivery direction; implementation/acceptance pending |
+The links preserve the [original decision records](https://github.com/krispykrits/TRACE/tree/17068aa3c3ba3343a53c0b5a8b3ae5ff4aa436ba/docs/adr) at the last revision before consolidation. The two decisions referenced directly by evaluation inputs remain alongside this index.
 
-## Reading and maintaining ADRs
+| Decision | Subject |
+| --- | --- |
+| [0001](https://github.com/krispykrits/TRACE/blob/17068aa3c3ba3343a53c0b5a8b3ae5ff4aa436ba/docs/adr/0001-repository-runtime-and-local-tooling.md) | Repository, runtime and local tooling |
+| [0004](https://github.com/krispykrits/TRACE/blob/17068aa3c3ba3343a53c0b5a8b3ae5ff4aa436ba/docs/adr/0004-synchronous-synthetic-order-workflow.md) | Synchronous in-process Order–Payment synthetic workflow |
+| [0005](https://github.com/krispykrits/TRACE/blob/17068aa3c3ba3343a53c0b5a8b3ae5ff4aa436ba/docs/adr/0005-sqlite-local-postgresql-rds-cloud.md) | SQLite for Local MVP and PostgreSQL on RDS for Cloud MVP |
+| [0006](https://github.com/krispykrits/TRACE/blob/17068aa3c3ba3343a53c0b5a8b3ae5ff4aa436ba/docs/adr/0006-pgvector-cloud-retrieval-storage.md) | pgvector on PostgreSQL for cloud retrieval storage |
+| [0007](https://github.com/krispykrits/TRACE/blob/17068aa3c3ba3343a53c0b5a8b3ae5ff4aa436ba/docs/adr/0007-synthetic-evidence-identity-and-isolation.md) | Stable synthetic evidence identity and evaluator isolation |
+| [0008](https://github.com/krispykrits/TRACE/blob/17068aa3c3ba3343a53c0b5a8b3ae5ff4aa436ba/docs/adr/0008-local-corpus-generations-and-source-policy.md) | Local corpus generations and current source policy |
+| [0009](https://github.com/krispykrits/TRACE/blob/17068aa3c3ba3343a53c0b5a8b3ae5ff4aa436ba/docs/adr/0009-local-exact-knowledge-retrieval.md) | Pinned local embedding and exact knowledge retrieval |
+| [0010](https://github.com/krispykrits/TRACE/blob/17068aa3c3ba3343a53c0b5a8b3ae5ff4aa436ba/docs/adr/0010-capability-packages-and-adapter-boundaries.md) | Capability packages and explicit adapter composition |
+| [0011](https://github.com/krispykrits/TRACE/blob/17068aa3c3ba3343a53c0b5a8b3ae5ff4aa436ba/docs/adr/0011-read-only-tool-execution.md) | Read-only tools with bounded local worker execution |
+| [0012](https://github.com/krispykrits/TRACE/blob/17068aa3c3ba3343a53c0b5a8b3ae5ff4aa436ba/docs/adr/0012-model-provider-contract-and-bounded-call.md) | Model provider, Azure connector and deterministic admission |
+| [0013](https://github.com/krispykrits/TRACE/blob/17068aa3c3ba3343a53c0b5a8b3ae5ff4aa436ba/docs/adr/0013-assessment-validation-and-support-review.md) | Assessment validation and independent support review |
+| [0014](https://github.com/krispykrits/TRACE/blob/17068aa3c3ba3343a53c0b5a8b3ae5ff4aa436ba/docs/adr/0014-durable-investigation-budgets.md) | Durable shared investigation budgets |
+| [0015](https://github.com/krispykrits/TRACE/blob/17068aa3c3ba3343a53c0b5a8b3ae5ff4aa436ba/docs/adr/0015-azure-aks-cloud-deployment.md) | Azure, containers and AKS for the Cloud MVP |
+| [0016](https://github.com/krispykrits/TRACE/blob/17068aa3c3ba3343a53c0b5a8b3ae5ff4aa436ba/docs/adr/0016-bounded-investigation-and-private-publication.md) | Bounded investigation and private publication |
+| [0017](https://github.com/krispykrits/TRACE/blob/17068aa3c3ba3343a53c0b5a8b3ae5ff4aa436ba/docs/adr/0017-dotnet-testbed-and-json-first-evidence.md) | .NET monitored testbed and JSON-first evidence ingestion |
+| [0018](0018-flexible-ml-and-ranked-response-options.md) | Flexible ML selection and ranked incident-response options |
+| [0019](https://github.com/krispykrits/TRACE/blob/17068aa3c3ba3343a53c0b5a8b3ae5ff4aa436ba/docs/adr/0019-local-cli-and-saved-report-access.md) | Local CLI and current-authority saved report access |
+| [0020](https://github.com/krispykrits/TRACE/blob/17068aa3c3ba3343a53c0b5a8b3ae5ff4aa436ba/docs/adr/0020-investigator-evaluation-and-artifact-isolation.md) | Actual investigator evaluation and isolated saved artifacts |
+| [0021](https://github.com/krispykrits/TRACE/blob/17068aa3c3ba3343a53c0b5a8b3ae5ff4aa436ba/docs/adr/0021-interactive-platform-and-repository-boundaries.md) | Interactive platform and repository boundaries |
+| [0022](0022-sprint-06-readiness-and-sprint-07-diagnostics.md) | Separate S6 local readiness from S7 diagnostic acceptance |
 
-An ADR records a scoped decision and its rationale. Its original context, alternatives and measurements may describe an earlier implementation. Current capability/status belongs in [architecture](../architecture/README.md) and [current status](../current-status.md).
-
-Use [the template](template.md) for a consequential decision. Keep current decisions accurate and remove obsolete records. A selection ADR can be accepted while implementation remains pending.
-
-The [charter input register](../charter.md#open-inputs-and-decision-gates) owns unresolved owner/resource/threshold/permission decisions. The [delivery plan](../planning/capstone-project-plan.md) owns release gates; avoid duplicating those registers here.
+The [original charter](https://github.com/krispykrits/TRACE/blob/17068aa3c3ba3343a53c0b5a8b3ae5ff4aa436ba/docs/charter.md), [planning records](https://github.com/krispykrits/TRACE/tree/17068aa3c3ba3343a53c0b5a8b3ae5ff4aa436ba/docs/planning), [migration inventory](https://github.com/krispykrits/TRACE/blob/17068aa3c3ba3343a53c0b5a8b3ae5ff4aa436ba/docs/planning/s7-file-inventory.md) and [previous architecture guides](https://github.com/krispykrits/TRACE/tree/17068aa3c3ba3343a53c0b5a8b3ae5ff4aa436ba/docs/architecture) are retained at that revision. External archival work remains tracked by [#89](https://github.com/krispykrits/TRACE/issues/89) and [#98](https://github.com/krispykrits/TRACE/issues/98).

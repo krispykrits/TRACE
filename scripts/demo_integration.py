@@ -11,12 +11,12 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Callable, Iterator
 
+from scripts.demo.scenarios import ScenarioConfig, ScenarioSession
 from trace_app.adapters.retrieval.local_index import build_index
 from trace_app.adapters.sources.curated_files import CuratedFileSource
 from trace_app.adapters.storage.sqlite.corpus import SQLiteCorpusStore
 from trace_app.adapters.storage.sqlite.investigations import SQLiteInvestigationStore
 from trace_app.bootstrap import create_tool_session
-from trace_app.demo.scenarios import ScenarioConfig, ScenarioSession
 from trace_app.evidence.queries import EvidenceQuery, TrustedQueryContext
 from trace_app.investigation.bundle import build_evidence_package
 from trace_app.investigation.models import EvidenceSnapshot, InvestigationRequest
