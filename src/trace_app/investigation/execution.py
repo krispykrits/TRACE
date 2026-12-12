@@ -214,6 +214,8 @@ class ExecutionState:
 class ExecutionLedger(Protocol):
     """Atomically revalidate job authority and persist admission/state/audit together."""
 
+    def close(self) -> None: ...
+
     def apply(
         self,
         identity: ExecutionIdentity,
@@ -236,6 +238,9 @@ class ExecutionSession:
         self.identity, self.policy, self.pricing = identity, policy, pricing
         self._ledger, self._clock = ledger, clock
         self._apply(lambda state, now: None)
+
+    def close(self) -> None:
+        self._ledger.close()
 
     def _apply(
         self,

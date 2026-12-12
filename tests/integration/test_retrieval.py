@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any, cast
 from unittest.mock import Mock, patch
 
+from scripts.postgres import database
 from trace_app.adapters.embeddings.sentence_transformers import LocalSentenceEncoder
 from trace_app.adapters.retrieval.exact_scoring import (
     lexical_scores,
@@ -19,7 +20,7 @@ from trace_app.adapters.retrieval.exact_scoring import (
 )
 from trace_app.adapters.retrieval.local_index import build_index, load_index
 from trace_app.adapters.sources.curated_files import CuratedFileSource
-from trace_app.adapters.storage.sqlite.corpus import SQLiteCorpusStore
+from trace_app.adapters.storage.postgres.corpus import PostgresCorpusStore
 from trace_app.bootstrap import create_search_service as SearchService
 from trace_app.knowledge.models import (
     CorpusAccessError,
@@ -148,7 +149,7 @@ class RetrievalTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory(prefix="trace-retrieval-test-")
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
-        self.store = SQLiteCorpusStore(self.root / "corpus.sqlite3")
+        self.store = PostgresCorpusStore(self.enterContext(database()))
         self.addCleanup(self.store.__exit__)
         self.corpus, _ = self.store.ingest(
             CuratedFileSource(_ROOT / "corpus/development"),

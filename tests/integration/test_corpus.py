@@ -4,17 +4,19 @@ from __future__ import annotations
 
 import copy
 import json
-import sqlite3
 import tempfile
 import unittest
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+import psycopg
+
+from scripts.postgres import database
 from trace_app.adapters.sources.curated_files import CuratedFileSource
-from trace_app.adapters.storage.sqlite.corpus import (
+from trace_app.adapters.storage.postgres.corpus import (
     CorpusReadContext,
-    SQLiteCorpusStore,
+    PostgresCorpusStore,
 )
 from trace_app.knowledge.models import (
     MAX_CHUNK_CHARS,
@@ -240,10 +242,8 @@ class CorpusContractTests(unittest.TestCase):
 
 class CorpusStoreTests(unittest.TestCase):
     def setUp(self) -> None:
-        self.temp = tempfile.TemporaryDirectory(prefix="trace-corpus-test-")
-        self.addCleanup(self.temp.cleanup)
-        self.path = Path(self.temp.name) / "corpus.sqlite3"
-        self.store = SQLiteCorpusStore(self.path)
+        self.dsn = self.enterContext(database())
+        self.store = PostgresCorpusStore(self.dsn)
         self.addCleanup(self.store.__exit__)
         self.batch = _SOURCE.load()
         self.first, _ = self.store.ingest(
@@ -311,8 +311,7 @@ class CorpusStoreTests(unittest.TestCase):
         )
         self.assertEqual(second, self.first)
         self.assertFalse(created)
-        self.assertEqual(self.path.stat().st_mode & 0o777, 0o600)
-        with SQLiteCorpusStore(self.path) as reopened:
+        with PostgresCorpusStore(self.dsn) as reopened:
             chunks = reopened.read_chunks(context=_CONTEXT, at=_AT)
             self.assertEqual(len(chunks), 18)
             for chunk in chunks:
@@ -322,12 +321,13 @@ class CorpusStoreTests(unittest.TestCase):
                     ),
                     chunk,
                 )
-        with sqlite3.connect(self.path) as connection:
+        with psycopg.connect(self.dsn) as connection:
             self.assertEqual(
-                connection.execute("SELECT count(*) FROM generations").fetchone()[0], 1
+                connection.execute("SELECT count(*) FROM generations").fetchall()[0][0],
+                1,
             )
             self.assertEqual(
-                connection.execute("SELECT count(*) FROM chunks").fetchone()[0], 18
+                connection.execute("SELECT count(*) FROM chunks").fetchall()[0][0], 18
             )
 
     def test_updates_are_distinct_and_revision_conflicts_roll_back_entire_batch(
@@ -478,32 +478,32 @@ class CorpusStoreTests(unittest.TestCase):
             )
         with self.assertRaises(CorpusConflictError):
             self.store.ingest(CapturedSource(self.batch), at=_AT, retain_until=_RETAIN)
-        with sqlite3.connect(self.path) as connection:
+        with psycopg.connect(self.dsn) as connection:
             self.assertGreater(
                 connection.execute(
-                    "SELECT count(*) FROM chunks WHERE document_id=?",
+                    "SELECT count(*) FROM chunks WHERE document_id=%s",
                     (original.metadata.document_id,),
-                ).fetchone()[0],
+                ).fetchall()[0][0],
                 0,
             )
         self.store.withdraw(original.metadata.document_id, reason="deleted", at=_AT)
         self.store.withdraw(original.metadata.document_id, reason="revoked", at=_AT)
-        with sqlite3.connect(self.path) as connection:
+        with psycopg.connect(self.dsn) as connection:
             self.assertEqual(
                 connection.execute(
-                    "SELECT count(*) FROM chunks WHERE document_id=?",
+                    "SELECT count(*) FROM chunks WHERE document_id=%s",
                     (original.metadata.document_id,),
-                ).fetchone()[0],
+                ).fetchall()[0][0],
                 0,
             )
             self.assertEqual(
                 connection.execute(
-                    "SELECT status FROM sources WHERE document_id=?",
+                    "SELECT status FROM sources WHERE document_id=%s",
                     (original.metadata.document_id,),
-                ).fetchone()[0],
+                ).fetchall()[0][0],
                 "deleted",
             )
-        with SQLiteCorpusStore(self.path) as reopened:
+        with PostgresCorpusStore(self.dsn) as reopened:
             with self.assertRaises(CorpusAccessError):
                 reopened.resolve(
                     self.first.generation_id,
@@ -539,9 +539,9 @@ class CorpusStoreTests(unittest.TestCase):
         self.assertEqual(self.store.purge_expired(at=expiry), 0)
         with self.assertRaises(CorpusAccessError):
             self.store.read_chunks(context=_CONTEXT, at=expiry)
-        with sqlite3.connect(self.path) as connection:
+        with psycopg.connect(self.dsn) as connection:
             self.assertEqual(
-                connection.execute("SELECT count(*) FROM chunks").fetchone()[0], 0
+                connection.execute("SELECT count(*) FROM chunks").fetchall()[0][0], 0
             )
         with self.assertRaises(CorpusInputError):
             self.store.ingest(
@@ -581,9 +581,9 @@ class CorpusStoreTests(unittest.TestCase):
                 retain_until=_RETAIN,
             )
         old = self.store.read_chunks(context=_CONTEXT, at=_AT)
-        with sqlite3.connect(self.path) as connection:
+        with psycopg.connect(self.dsn) as connection:
             connection.execute(
-                "CREATE TRIGGER fail_chunks BEFORE INSERT ON chunks BEGIN SELECT RAISE(ABORT,'fixture storage failure'); END"
+                "ALTER TABLE chunks ADD CONSTRAINT reject_inserts CHECK (false) NOT VALID"
             )
         with self.assertRaises(CorpusDependencyError):
             self.store.ingest(
@@ -598,36 +598,26 @@ class CorpusStoreTests(unittest.TestCase):
     def test_changed_chunk_data_fails_validation_and_schema_errors_are_explicit(
         self,
     ) -> None:
-        with sqlite3.connect(self.path) as connection:
+        with psycopg.connect(self.dsn) as connection:
             row = connection.execute("SELECT payload FROM chunks LIMIT 1").fetchone()
+            assert row is not None
             data = json.loads(row[0])
             data["text"] = "altered"
             connection.execute(
-                "UPDATE chunks SET payload=? WHERE chunk_id=?",
+                "UPDATE chunks SET payload=%s WHERE chunk_id=%s",
                 (json.dumps(data), data["chunk_id"]),
             )
         with self.assertRaises(CorpusDependencyError):
             self.store.read_chunks(context=_CONTEXT, at=_AT)
-        with sqlite3.connect(self.path) as connection:
-            connection.execute("PRAGMA user_version=999")
-        with self.assertRaises(CorpusDependencyError):
-            SQLiteCorpusStore(self.path)
-        unrelated = Path(self.temp.name) / "unrelated.sqlite3"
-        unrelated.touch(mode=0o600)
-        with sqlite3.connect(unrelated) as connection:
-            connection.execute("CREATE TABLE unrelated(value TEXT)")
-        with self.assertRaises(CorpusDependencyError):
-            SQLiteCorpusStore(unrelated)
-        with sqlite3.connect(unrelated) as connection:
-            self.assertEqual(
-                connection.execute(
-                    "SELECT name FROM sqlite_master WHERE type='table'"
-                ).fetchall(),
-                [("unrelated",)],
+        with psycopg.connect(self.dsn) as connection:
+            connection.execute("DROP TABLE generations CASCADE")
+        with PostgresCorpusStore(self.dsn, read_only=True) as reopened:
+            with self.assertRaises(CorpusDependencyError):
+                reopened.read_chunks(context=_CONTEXT, at=_AT)
+        with psycopg.connect(self.dsn) as connection:
+            self.assertIsNone(
+                connection.execute("SELECT to_regclass('generations')").fetchall()[0][0]
             )
-        self.path.chmod(0o644)
-        with self.assertRaises(CorpusInputError):
-            SQLiteCorpusStore(self.path)
 
 
 if __name__ == "__main__":

@@ -194,6 +194,9 @@ def run_fixture_checks(fixture: dict[str, Any]) -> dict[str, Any]:
             str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest()
             for path in [
                 *sorted((ROOT / "src/trace_app").rglob("*.py")),
+                ROOT / "scripts/corpus.sql",
+                ROOT / "src/trace_app/adapters/storage/postgres/schema.sql",
+                ROOT / "scripts/postgres.py",
                 Path(__file__).resolve(),
                 ROOT / "scripts/demo_integration.py",
                 *sorted((ROOT / "scripts/demo").rglob("*.py")),

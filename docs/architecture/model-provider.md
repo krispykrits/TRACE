@@ -30,7 +30,7 @@ The owner requires these controls before every provider request, including later
 
 ## Spending controls
 
-Hosted execution checks the [PostgreSQL journal](../../src/trace_app/adapters/storage/postgres/model_journal.py) and the current UTC month. Local diagnostics use a separate private SQLite journal. Never combine or reset balances based on an assumption about external spending.
+Hosted execution checks the [PostgreSQL journal](../../src/trace_app/adapters/storage/postgres/model_journal.py) and the current UTC month. An explicitly authorized live connector check uses the same budget via `TRACE_POSTGRES_DSN`. Offline simulations use a disposable test budget. Never combine or reset balances based on an assumption about external spending.
 
 The hosted worker uses the model-specific rate card in `trace_model_budget`; the model ID, version, deployment type and input bound must match its configuration. Input allowance is admitted UTF-8 byte length plus a conservative 1,024-token framing allowance; output uses the native cap. The rate card supplies conservative budget ceilings and separate token-category prices. A usage-based estimate requires input, output, cache-read and cache-write counts; missing breakdowns retain the conservative reservation. Estimates are not billed costs. Review prices when configuring a model; for example, see [Microsoft's published Luna pricing](https://azure.microsoft.com/en-us/blog/gpt-6-astra-sol-and-luna-for-production-agents-in-microsoft-foundry/).
 

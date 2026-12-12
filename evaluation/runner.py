@@ -91,6 +91,9 @@ def _parse(data: bytes) -> object:
 def _implementation_hashes() -> dict[str, str]:
     files = [
         *sorted((_ROOT / "src/trace_app").rglob("*.py")),
+        _ROOT / "scripts/corpus.sql",
+        _ROOT / "src/trace_app/adapters/storage/postgres/schema.sql",
+        _ROOT / "scripts/postgres.py",
         *sorted((_ROOT / "scripts/demo").rglob("*.py")),
         *sorted((_ROOT / "evaluation").glob("*.py")),
     ]

@@ -401,6 +401,9 @@ def run(output: Path, *, mode: str = "offline_fixture") -> dict[str, Any]:
                     cwd=ROOT,
                     env={
                         "PATH": os.environ.get("PATH", os.defpath),
+                        "TRACE_TEST_POSTGRES_DSN": os.environ[
+                            "TRACE_TEST_POSTGRES_DSN"
+                        ],
                         "OPENBLAS_NUM_THREADS": "1",
                         "OMP_NUM_THREADS": "1",
                     },

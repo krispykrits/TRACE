@@ -1,4 +1,4 @@
-"""TRACE-owned investigation and snapshot contracts, independent of SQLite."""
+"""Storage-independent investigation and snapshot contracts."""
 
 from __future__ import annotations
 

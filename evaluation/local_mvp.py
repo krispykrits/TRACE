@@ -211,6 +211,8 @@ def _source_hashes() -> dict[str, str]:
     paths.update(
         ROOT / name
         for name in (
+            "scripts/corpus.sql",
+            "src/trace_app/adapters/storage/postgres/schema.sql",
             "pyproject.toml",
             "uv.lock",
             "corpus/development/manifest.json",

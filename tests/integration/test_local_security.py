@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import os
-import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -39,6 +38,7 @@ class CanaryHarnessControlTests(unittest.TestCase):
                 timeout=30,
                 env={
                     "PATH": os.environ.get("PATH", os.defpath),
+                    "TRACE_TEST_POSTGRES_DSN": os.environ["TRACE_TEST_POSTGRES_DSN"],
                     "OPENBLAS_NUM_THREADS": "1",
                 },
             )
@@ -72,6 +72,7 @@ class LocalSecurityCanaryTests(unittest.TestCase):
                 timeout=120,
                 env={
                     "PATH": os.environ.get("PATH", os.defpath),
+                    "TRACE_TEST_POSTGRES_DSN": os.environ["TRACE_TEST_POSTGRES_DSN"],
                     "OPENBLAS_NUM_THREADS": "1",
                 },
             )
@@ -177,21 +178,10 @@ class LocalSecurityCanaryTests(unittest.TestCase):
             self.assertEqual(directory.stat().st_mode & 0o777, 0o700)
             for name in (
                 "profile.json",
-                "evidence.sqlite3",
-                "corpus.sqlite3",
-                "provider.sqlite3",
                 "security.json",
             ):
                 self.assertEqual((directory / name).stat().st_mode & 0o777, 0o600)
-            with sqlite3.connect(directory / "provider.sqlite3") as db:
-                audit = json.dumps(
-                    db.execute("SELECT metadata FROM attempts").fetchall()
-                )
-                audit += json.dumps(
-                    db.execute("SELECT provenance FROM redactions").fetchall()
-                )
-            self.assertNotIn(HIDDEN, audit)
-            self.assertNotIn(REMOVED, audit)
+            self.assertTrue(self.read(mode, "security.json")["audit_checked"])
 
     def test_hostile_errors_and_model_tool_proposals_fail_without_content(self) -> None:
         for mode in ("hostile_error", "model_tool"):

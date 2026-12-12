@@ -1,4 +1,4 @@
-"""Owner-managed local grants and current SQLite originals, never query-derived grants."""
+"""Owner-managed local grants and current PostgreSQL originals, never query-derived grants."""
 
 from __future__ import annotations
 
@@ -18,8 +18,8 @@ from trace_app.adapters.sources.authority import (
 from trace_app.adapters.sources.authority import (
     LocalSupportReviews as LocalSupportReviews,
 )
-from trace_app.adapters.storage.sqlite.corpus import SQLiteCorpusStore
-from trace_app.adapters.storage.sqlite.investigations import SQLiteInvestigationStore
+from trace_app.adapters.storage.postgres.corpus import PostgresCorpusStore
+from trace_app.adapters.storage.postgres.offline import OfflineInvestigationStore
 from trace_app.evidence.models import _parse_utc
 from trace_app.evidence.queries import TrustedQueryContext
 from trace_app.investigation.assessment_context import AssessmentBoundaryError
@@ -55,7 +55,9 @@ def read_private_json(path: Path) -> dict[str, Any]:
 class LocalInvestigatorProfile:
     """Trusted local composition only; file ownership is not operational authentication."""
 
-    def __init__(self, path: Path, *, clock: Callable[[], float] = time.time) -> None:
+    def __init__(
+        self, path: Path, dsn: str, *, clock: Callable[[], float] = time.time
+    ) -> None:
         self.path, self.clock = path, clock
         data = read_private_json(path)
         self.principal_id = data["principal_id"]
@@ -80,13 +82,10 @@ class LocalInvestigatorProfile:
         ):
             raise AssessmentBoundaryError("access_denied")
         self.source_investigation_id = data["source_investigation_id"]
-        for name in ("evidence_db", "corpus_db", "index_root"):
-            if not Path(data[name]).is_absolute():
-                raise ValueError("Local source paths must be absolute.")
-            setattr(self, name, Path(data[name]))
-        self.evidence_db: Path
-        self.corpus_db: Path
-        self.index_root: Path
+        self.dsn = dsn
+        self.index_root = Path(data["index_root"])
+        if not self.index_root.is_absolute():
+            raise ValueError("Local index root must be absolute.")
         # Identity, source paths and grants cannot be swapped during a composed operation.
         self._identity = {
             k: data[k]
@@ -94,8 +93,6 @@ class LocalInvestigatorProfile:
                 "principal_id",
                 "evidence_scope",
                 "knowledge_scope",
-                "evidence_db",
-                "corpus_db",
                 "index_root",
                 "source_investigation_id",
                 "clearance",
@@ -129,9 +126,16 @@ class LocalInvestigatorProfile:
         ):
             raise AssessmentBoundaryError("access_denied")
 
+    def authority_snapshot(
+        self,
+    ) -> tuple[dict[str, Any], dict[str, tuple[str, str, SourceKind]]]:
+        # Read once per authorization check. Never cache across checks.
+        contents = self.source_content()
+        return self.current(), contents
+
     def source_content(self) -> dict[str, tuple[str, str, SourceKind]]:
         at = datetime.fromtimestamp(self.clock(), UTC)
-        with SQLiteInvestigationStore(self.evidence_db, read_only=True) as store:
+        with OfflineInvestigationStore(self.dsn, read_only=True) as store:
             job = store.get_investigation(
                 self.source_investigation_id, access_scope=self.evidence.access_scope
             )
@@ -156,7 +160,7 @@ class LocalInvestigatorProfile:
             and e.record.service in self.evidence.allowed_services
         }
         index = load_index(self.index_root)
-        with SQLiteCorpusStore(self.corpus_db, read_only=True) as corpus:
+        with PostgresCorpusStore(self.dsn, read_only=True) as corpus:
             chunks = corpus.read_chunks(
                 context=self.knowledge, at=at, generation_id=index.corpus_generation_id
             )

@@ -17,6 +17,7 @@ from trace_app.knowledge.models import digest
 
 def prepare(
     root: Path,
+    dsn: str,
     *,
     case: str = "c01",
     reviewed: bool = True,
@@ -24,7 +25,7 @@ def prepare(
     transform: Callable[[EvidenceSnapshot], EvidenceSnapshot] | None = None,
 ) -> Path:
     root.mkdir(mode=0o700)
-    with integration_fixture(case, transform=transform) as fixture:
+    with integration_fixture(case, dsn=dsn, transform=transform) as fixture:
         for path in fixture.root.iterdir():
             target = root / path.name
             if path.is_dir():
@@ -34,8 +35,6 @@ def prepare(
         data: dict[str, Any] = {
             "schema_version": "local-investigator.v1",
             "principal_id": "synthetic-cli-operator",
-            "evidence_db": str(root / "evidence.sqlite3"),
-            "corpus_db": str(root / "corpus.sqlite3"),
             "index_root": str(root / "index"),
             "source_investigation_id": fixture.scope.investigation_id,
             "evidence_scope": asdict(fixture.scope.evidence),
@@ -56,7 +55,7 @@ def prepare(
     profile_path = root / "profile.json"
     profile_path.write_text(json.dumps(data))
     profile_path.chmod(0o600)
-    profile = LocalInvestigatorProfile(profile_path, clock=Clock())
+    profile = LocalInvestigatorProfile(profile_path, dsn, clock=Clock())
     for identity, (revision, content, kind) in profile.source_content().items():
         data["grants"][identity] = {
             "revision": revision,

@@ -4,9 +4,6 @@ from __future__ import annotations
 
 import re
 
-import numpy as np
-from sklearn.feature_extraction.text import TfidfVectorizer
-
 _TOKEN = re.compile(r"/[\w/.-]+|[\w]+(?:[._:-][\w]+)*", re.UNICODE)
 
 
@@ -18,6 +15,9 @@ def lexical_scores(texts: list[str], query: str) -> tuple[float, ...]:
     """Fit only currently authorized passages: denied documents cannot affect IDF."""
     if not any(technical_tokens(text) for text in texts):
         return tuple(0.0 for _ in texts)
+    import numpy as np
+    from sklearn.feature_extraction.text import TfidfVectorizer
+
     vectorizer = TfidfVectorizer(
         tokenizer=technical_tokens,
         token_pattern=None,
@@ -34,6 +34,8 @@ def lexical_scores(texts: list[str], query: str) -> tuple[float, ...]:
 def dense_scores(
     vectors: tuple[tuple[float, ...], ...], query: tuple[float, ...]
 ) -> tuple[float, ...]:
+    import numpy as np
+
     return tuple(
         float(value)
         for value in (

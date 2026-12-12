@@ -206,7 +206,12 @@ class Backend:
 
 
 def fixture(
-    *, abstained=False, reviewed=False, options=WorkflowOptions(), policy=DEMO_POLICY
+    *,
+    abstained=False,
+    reviewed=False,
+    missing_provider=False,
+    options=WorkflowOptions(),
+    policy=DEMO_POLICY,
 ):
     clock = Clock()
     snapshot = (
@@ -326,7 +331,7 @@ def fixture(
     workflow = BoundedInvestigation(
         store,
         tools,
-        provider,
+        None if missing_provider else provider,
         authority,
         reviews,
         execution,

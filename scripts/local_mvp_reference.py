@@ -4,18 +4,20 @@ from __future__ import annotations
 
 import argparse
 import json
-import sqlite3
 import sys
 import time
 from dataclasses import asdict
 from datetime import UTC, datetime
 from pathlib import Path
 
+import psycopg
+
 from scripts.demo_integration import integration_fixture
 from scripts.demo_investigator import Clock, ScriptedModel, SyntheticAuthority
 from scripts.investigator_suite import COMPARISON_SYMPTOM, write_private
-from trace_app.adapters.models.journal import SqliteProviderJournal
-from trace_app.adapters.storage.sqlite.investigations import SQLiteInvestigationStore
+from scripts.postgres import FIXTURE_PRICING
+from trace_app.adapters.storage.postgres.model_journal import PostgresModelJournal
+from trace_app.adapters.storage.postgres.offline import OfflineInvestigationStore
 from trace_app.bootstrap import create_execution_session, create_tool_session
 from trace_app.investigation.assessment_schema import AssessmentReport
 from trace_app.investigation.execution import ExecutionIdentity, ExecutionPolicy
@@ -23,7 +25,6 @@ from trace_app.investigation.provider import (
     AdmissionGuard,
     ModelCallBounds,
     ModelConfiguration,
-    ModelPricing,
 )
 from trace_app.investigation.provider_policy import (
     AuthorizedEvidence,
@@ -64,7 +65,7 @@ def execute(root: Path, case: str, arm: str, policy: ExecutionPolicy) -> None:
     started = time.perf_counter()
     clock = Clock()
     with integration_fixture(case, limit=20) as fixture:
-        with SQLiteInvestigationStore(fixture.root / "evidence.sqlite3") as store:
+        with OfflineInvestigationStore(fixture.dsn) as store:
             job = store.claim_next(
                 at=datetime.fromtimestamp(clock(), UTC), lease_seconds=125
             )
@@ -74,16 +75,15 @@ def execute(root: Path, case: str, arm: str, policy: ExecutionPolicy) -> None:
             )
         scope = ProviderScope("synthetic-workflow-operator", job.investigation_id)
         execution = create_execution_session(
-            evidence_db=fixture.root / "evidence.sqlite3",
+            dsn=fixture.dsn,
             identity=ExecutionIdentity(
                 job.investigation_id,
                 job.active_attempt_id,
                 fixture.scope.correlation_id,
                 fixture.scope.evidence.access_scope,
             ),
-            pricing=ModelPricing("azure-luna-global-ceiling-2026-09-22.v1", 250, 750),
+            pricing=FIXTURE_PRICING,
             policy=policy,
-            clock=clock,
         )
         observed = {
             "schema_version": "1",
@@ -155,12 +155,10 @@ def execute(root: Path, case: str, arm: str, policy: ExecutionPolicy) -> None:
                     CONFIGURATION,
                     ScriptedModel(guard, abstained=True),
                     authority,
-                    SqliteProviderJournal(
-                        fixture.root / "provider.sqlite3",
+                    PostgresModelJournal(
+                        fixture.dsn,
                         execution.pricing,
                         monthly_limit_nusd=20_000_000_000,
-                        initial_spend_nusd=0,
-                        now=clock(),
                     ),
                     guard,
                     scope,
@@ -218,8 +216,7 @@ def execute(root: Path, case: str, arm: str, policy: ExecutionPolicy) -> None:
                 response.structured_response(scope)
             else:
                 tools = create_tool_session(
-                    evidence_db=fixture.root / "evidence.sqlite3",
-                    corpus_db=fixture.root / "corpus.sqlite3",
+                    dsn=fixture.dsn,
                     index_root=fixture.root / "index",
                     scope=fixture.scope,
                     policy=ToolPolicy(max_attempts=policy.max_tool_calls),
@@ -292,11 +289,13 @@ def execute(root: Path, case: str, arm: str, policy: ExecutionPolicy) -> None:
                 citations={},
                 timeline=[],
             )
-        with sqlite3.connect(fixture.root / "evidence.sqlite3") as db:
+        finally:
+            execution.close()
+        with psycopg.connect(fixture.dsn) as db:
             calls = [
                 json.loads(r[0])
                 for r in db.execute(
-                    "SELECT metadata FROM execution_calls ORDER BY rowid"
+                    "SELECT metadata FROM trace_execution_calls ORDER BY ordinal"
                 )
             ]
         for name, value in (

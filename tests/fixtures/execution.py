@@ -47,6 +47,9 @@ class MemoryLedger:
     fail: bool = False
     before_operation: Callable[[], None] = lambda: None
 
+    def close(self) -> None:
+        pass
+
     def apply(
         self,
         identity: ExecutionIdentity,
