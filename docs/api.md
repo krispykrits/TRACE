@@ -10,6 +10,8 @@ The [internal FastAPI service](../src/trace_app/adapters/http/api.py) returns JS
 | POST | `/investigations/{id}/cancel` | `200` for a queued, running or already cancelled job. |
 | GET | `/investigations/{id}/report` | `200` with the authorized saved view, which may contain only evidence. |
 
+Investigation responses include a server-generated `X-Request-ID`. Use it to find the corresponding `api.request` event. Each retry gets a new request ID, even when it returns the same job.
+
 ## Submit an investigation
 
 Send `Content-Type: application/json`. This example uses the synthetic Order capture. Use a window inside the configured source. A worker in Azure mode can make paid requests.

@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import io
 import json
+import logging
 import time
 import unittest
 from typing import Any
+from unittest.mock import patch
 
 import jwt
 from cryptography.hazmat.primitives.asymmetric import rsa
@@ -20,6 +23,7 @@ from trace_app.investigation.submission import (
     InvestigationGrant,
     InvestigationSubmission,
 )
+from trace_app.runtime.logging import configure_logging
 
 TENANT = "00000000-0000-0000-0000-000000000001"
 AUDIENCE = "00000000-0000-0000-0000-000000000002"
@@ -92,6 +96,9 @@ class HTTPAPITests(unittest.TestCase):
                 grants,
                 lambda _principal, _job, _scope: report,
             )
+            logs = io.StringIO()
+            configure_logging(stream=logs, hosted=True)
+            self.addCleanup(logging.getLogger("trace_app").handlers.clear)
             with TestClient(app) as client:
                 self.assertEqual(
                     client.post("/investigations", json=request).status_code, 401
@@ -109,12 +116,37 @@ class HTTPAPITests(unittest.TestCase):
                 )
                 self.assertEqual(submitted.status_code, 202)
                 job_id = submitted.json()["investigation_id"]
+                event = json.loads(logs.getvalue().splitlines()[-1])
+                self.assertEqual(event["request_id"], submitted.headers["X-Request-ID"])
+                self.assertEqual(
+                    (event["operation"], event["http_status"], event["correlation_id"]),
+                    ("submit", 202, "worker-" + job_id),
+                )
+                self.assertEqual(
+                    client.get(
+                        "/investigations/private-id?value=private-query",
+                        headers=headers,
+                    ).status_code,
+                    404,
+                )
+                denied = json.loads(logs.getvalue().splitlines()[-1])
+                self.assertNotIn("investigation_id", denied)
+                for private in (token, "private-id", "private-query", "submission_key"):
+                    self.assertNotIn(private, logs.getvalue())
                 self.assertEqual(
                     client.get(
                         f"/investigations/{job_id}/report", headers=headers
                     ).json(),
                     {"report": "authorized"},
                 )
+                with patch.object(
+                    report, "read", side_effect=RuntimeError("private evidence")
+                ):
+                    failure = client.get(
+                        f"/investigations/{job_id}/report", headers=headers
+                    )
+                self.assertEqual(failure.status_code, 500)
+                self.assertNotIn("private evidence", logs.getvalue() + failure.text)
                 report.denied = True
                 self.assertEqual(
                     client.get(

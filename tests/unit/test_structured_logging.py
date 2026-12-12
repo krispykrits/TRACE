@@ -43,6 +43,38 @@ class StructuredLoggingTests(unittest.TestCase):
         self.assertEqual(record["source_version"], "fixture-v1")
         datetime.fromisoformat(record["timestamp"].replace("Z", "+00:00"))
 
+    def test_hosted_log_keeps_usage_unknown_and_drops_untrusted_fields(self) -> None:
+        configure_logging(stream=self.output, hosted=True)
+        logger = logging.getLogger("trace_app.execution")
+        try:
+            raise RuntimeError("private error")
+        except RuntimeError:
+            logger.exception(
+                "private message",
+                extra={
+                    "event": "execution.call",
+                    "kind": "model",
+                    "outcome": "timeout",
+                    "usage": {
+                        "availability": "unavailable",
+                        "input_tokens": None,
+                        "prompt": "private prompt",
+                    },
+                    "evidence_ids": ["private reference"],
+                    "configuration": {"credential": "private secret"},
+                    "provider_operation_id": "private provider text",
+                    "response": "private response",
+                },
+            )
+        logger.info("private event without approved fields")
+        self.assertNotIn("private", self.output.getvalue())
+        event = json.loads(self.output.getvalue())
+        self.assertEqual(
+            event["usage"], {"availability": "unavailable", "input_tokens": None}
+        )
+        self.assertIsNone(event["estimated_cost_nusd"])
+        self.assertEqual(len(event["provider_operation_sha256"]), 64)
+
     def test_redacts_secret_fields_values_and_exception_text(self) -> None:
         logger = logging.getLogger("trace_app.provider")
         try:

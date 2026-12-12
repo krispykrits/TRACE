@@ -4,18 +4,23 @@ from __future__ import annotations
 
 import logging
 import threading
+import time
 from collections.abc import Callable
 from typing import Protocol
 
 from trace_app.investigation.diagnostics import safe_traceback
-from trace_app.investigation.models import Investigation, StoreStateError
+from trace_app.investigation.models import (
+    Investigation,
+    StoreDependencyError,
+    StoreStateError,
+)
 
 _LOG = logging.getLogger("trace_app.worker")
 
 
 class WorkQueue(Protocol):
     def claim(self, *, lease_seconds: int) -> Investigation | None: ...
-    def fail(self, job: Investigation, *, failure_code: str) -> None: ...
+    def finish_attempt(self, job: Investigation, *, fallback: str) -> Investigation: ...
 
 
 class InvestigationWorker:
@@ -44,40 +49,93 @@ class InvestigationWorker:
         job = self._queue.claim(lease_seconds=self._lease_seconds)
         if job is None:
             return False
+        started = time.monotonic()
+        trace = {
+            "investigation_id": job.investigation_id,
+            "attempt_id": job.active_attempt_id,
+            "correlation_id": "worker-" + job.investigation_id,
+        }
         _LOG.info(
             "job_started investigation_id=%s attempt=%s",
             job.investigation_id,
             job.active_attempt_id,
+            extra={
+                "event": "worker.job.started",
+                **trace,
+                "queue_wait_ms": job.queue_wait_ms,
+            },
         )
+        fallback = "executor_incomplete"
         try:
             self._process(job)
         except Exception as error:
-            failure = "executor_failed"
+            fallback = "executor_failed"
             _LOG.error(
-                "job_failed investigation_id=%s failure_code=%s error_type=%s\n%s",
+                "processor_error investigation_id=%s failure_code=%s error_type=%s\n%s",
                 job.investigation_id,
-                failure,
+                fallback,
                 type(error).__name__,
                 safe_traceback(error),
-                extra={"event": "worker.job.failed"},
+                extra={"event": "worker.processor.error", **trace},
             )
-        else:
-            failure = "executor_incomplete"
         try:
-            # A completed, cancelled or expired attempt cannot be overwritten.
-            self._queue.fail(job, failure_code=failure)
-            if failure == "executor_incomplete":
-                _LOG.error(
-                    "job_failed investigation_id=%s failure_code=%s",
-                    job.investigation_id,
-                    failure,
-                )
+            # The database decides the outcome even if the processor failed after commit.
+            result = self._queue.finish_attempt(job, fallback=fallback)
         except StoreStateError:
-            pass
+            _LOG.warning(
+                "Attempt lost its lease.", extra={"event": "worker.lease.lost", **trace}
+            )
+        except StoreDependencyError:
+            _LOG.error(
+                "Attempt outcome unavailable.",
+                extra={"event": "worker.outcome.unknown", **trace},
+            )
+            raise
+        else:
+            _LOG.log(
+                logging.ERROR
+                if result.status in ("failed", "expired")
+                else logging.INFO,
+                "job_%s investigation_id=%s failure_code=%s",
+                result.status,
+                job.investigation_id,
+                result.failure_code,
+                extra={
+                    "event": "worker.job.finished",
+                    **trace,
+                    "execution_status": result.status,
+                    "failure_code": result.failure_code,
+                    "duration_ms": round((time.monotonic() - started) * 1000),
+                },
+            )
         return True
 
     def run(self, stop: threading.Event) -> None:
-        _LOG.info("worker_started")
+        _LOG.info("worker_started", extra={"event": "worker.started"})
+        failures = 0
         while not stop.is_set():
-            if not self.run_once():
+            try:
+                claimed = self.run_once()
+            except StoreDependencyError:
+                # Retry polling only. A committed lease is never redispatched.
+                failures += 1
+                delay = min(30.0, self._poll_seconds * 2 ** min(failures - 1, 9))
+                _LOG.warning(
+                    "Queue unavailable.",
+                    extra={
+                        "event": "worker.queue.unavailable",
+                        "retry_seconds": delay,
+                        "failures": failures,
+                    },
+                )
+                stop.wait(delay)
+                continue
+            if failures:
+                _LOG.info(
+                    "Queue recovered.",
+                    extra={"event": "worker.queue.recovered", "failures": failures},
+                )
+                failures = 0
+            if not claimed:
                 stop.wait(self._poll_seconds)
+        _LOG.info("Worker drained.", extra={"event": "worker.stopped"})

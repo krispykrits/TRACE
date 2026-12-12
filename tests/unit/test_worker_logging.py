@@ -3,6 +3,7 @@ import unittest
 from unittest.mock import Mock
 
 from trace_app.adapters.tools.local import LoggingToolAudit
+from trace_app.investigation.models import StoreDependencyError
 from trace_app.investigation.tools import ToolAudit
 from trace_app.investigation.worker import InvestigationWorker
 
@@ -26,6 +27,35 @@ class WorkerLoggingTests(unittest.TestCase):
         self.assertIn("Traceback (most recent call last)", output)
         self.assertIn('File "worker.py"', output)
         self.assertNotIn("secret evidence", output)
+
+    def test_outage_retries_only_polling_and_shutdown_drains_current_job(self) -> None:
+        stop = threading.Event()
+        queue = Mock()
+        first = Mock(investigation_id="first", active_attempt_id=1)
+        second = Mock(investigation_id="second", active_attempt_id=2)
+        queue.claim.side_effect = [StoreDependencyError("private dsn"), first, second]
+        queue.finish_attempt.side_effect = [
+            StoreDependencyError("private dsn"),
+            Mock(status="completed", failure_code=None),
+        ]
+        seen = []
+
+        def process(job):
+            seen.append(job.investigation_id)
+            if job is second:
+                stop.set()
+
+        worker = InvestigationWorker(queue, process, lease_seconds=30, poll_seconds=0.1)
+        with self.assertLogs("trace_app.worker") as captured:
+            worker.run(stop)
+        self.assertEqual(seen, ["first", "second"])
+        self.assertEqual(queue.finish_attempt.call_count, 2)
+        events = [vars(r)["event"] for r in captured.records]
+        self.assertIn("worker.outcome.unknown", events)
+        self.assertIn("worker.queue.recovered", events)
+        self.assertEqual(events.count("worker.job.finished"), 1)
+        self.assertEqual(events[-1], "worker.stopped")
+        self.assertNotIn("private dsn", str(captured.output))
 
     def test_tool_log_contains_outcome_and_duration(self) -> None:
         audit = ToolAudit(

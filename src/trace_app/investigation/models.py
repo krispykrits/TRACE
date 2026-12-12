@@ -202,6 +202,7 @@ class Investigation:
     lease_until: str | None
     finished_at: str | None
     failure_code: str | None
+    queue_wait_ms: int | None = None
 
 
 @dataclass(frozen=True, slots=True)

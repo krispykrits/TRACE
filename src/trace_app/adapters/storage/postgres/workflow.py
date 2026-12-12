@@ -275,15 +275,13 @@ class PostgresWorkflowStore:
                 or row["active_attempt_id"] != identity.attempt_id
             ):
                 raise StoreStateError("A stale attempt cannot fail the job.")
-            status = (
-                "expired" if row["lease_until"] <= row["database_now"] else "failed"
-            )
-            if code == "cancelled":
-                status = "cancelled"
-            outcome = "interrupted" if status == "expired" else status
+            if row["lease_until"] <= row["database_now"]:
+                # Only the queue may reconcile expired leases, even on a late failure.
+                raise StoreStateError("Workflow lease expired.")
+            status = "cancelled" if code == "cancelled" else "failed"
             connection.execute(
                 "UPDATE trace_job_attempts SET outcome=%s,finished_at=clock_timestamp() WHERE attempt_id=%s",
-                (outcome, identity.attempt_id),
+                (status, identity.attempt_id),
             )
             connection.execute(
                 "UPDATE trace_jobs SET status=%s,active_attempt_id=NULL,lease_until=NULL,finished_at=clock_timestamp(),failure_code=%s WHERE investigation_id=%s",

@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import contextvars
+import hashlib
 import json
 import logging
+import os
 import re
 import sys
 import uuid
@@ -22,6 +24,7 @@ _TOKEN_METRICS = frozenset(
         "output_tokens",
         "total_tokens",
         "cached_tokens",
+        "cache_write_tokens",
         "reasoning_tokens",
         "charged_tokens",
         "call_charged_tokens",
@@ -107,12 +110,129 @@ class JsonFormatter(logging.Formatter):
         )
 
 
+# Only reviewed fields reach the shared container log. The protected journal
+# remains the authority for model metadata, source identities and reservations.
+_HOSTED_EVENTS = {
+    "api.request": (
+        "request_id",
+        "operation",
+        "http_status",
+        "duration_ms",
+        "execution_status",
+    ),
+    "worker.started": (),
+    "worker.stopped": (),
+    "worker.job.started": ("queue_wait_ms",),
+    "worker.job.finished": ("execution_status", "failure_code", "duration_ms"),
+    "worker.job.rejected": ("failure_code",),
+    "worker.processor.error": (),
+    "worker.lease.expired": ("failure_code",),
+    "worker.lease.lost": (),
+    "worker.outcome.unknown": (),
+    "worker.queue.unavailable": ("retry_seconds", "failures"),
+    "worker.queue.recovered": ("failures",),
+    "workflow.phase": ("phase", "workflow_version"),
+    "workflow.finished": (
+        "workflow_version",
+        "execution_status",
+        "failure_code",
+        "validation_outcome",
+        "evidence_status",
+        "timeline_truncated",
+        "knowledge_omitted",
+        "execution_configuration_id",
+    ),
+    "execution.model.dispatched": ("call_id", "execution_configuration_id"),
+    "execution.call": (
+        "execution_configuration_id",
+        "execution_policy_version",
+        "call_id",
+        "kind",
+        "purpose",
+        "tool",
+        "outcome",
+        "dispatched",
+        "execution_outcome",
+        "retries",
+        "corrections",
+        "duration_ms",
+    ),
+}
+
+
+class HostedEvents(logging.Filter):
+    """Project records before formatting, without interpolating messages or exceptions."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        digest = os.environ.get("TRACE_IMAGE_DIGEST", "")
+        self.image_digest = (
+            digest if re.fullmatch(r"sha256:[0-9a-f]{64}", digest) else None
+        )
+
+    def filter(self, record: logging.LogRecord) -> bool | logging.LogRecord:
+        data = vars(record)
+        event = data.get("event")
+        if not isinstance(event, str) or event not in _HOSTED_EVENTS:
+            return False
+        if event == "execution.call":
+            if data.get("kind") == "model" and data.get("outcome") == "dispatched":
+                event = "execution.model.dispatched"
+            elif data.get("outcome") in ("admitted", "reserved", "dispatched"):
+                return False
+        allowed = (
+            "investigation_id",
+            "attempt_id",
+            "correlation_id",
+            *_HOSTED_EVENTS[event],
+        )
+        fields = {
+            key: data[key]
+            for key in allowed
+            if key in data and isinstance(data[key], (str, int, float, type(None)))
+        }
+        if event == "execution.call" and data.get("kind") == "model":
+            usage = data.get("usage", {})
+            fields["usage"] = {
+                key: usage[key]
+                for key in (
+                    "availability",
+                    "input_tokens",
+                    "output_tokens",
+                    "cached_tokens",
+                    "cache_write_tokens",
+                )
+                if key in usage
+            }
+            fields["estimated_cost_nusd"] = data.get("estimated_cost_nusd")
+            fields["call_charged_tokens"] = data.get("call_charged_tokens")
+            operation = data.get("provider_operation_id")
+            if isinstance(operation, str) and operation:
+                fields["provider_operation_sha256"] = hashlib.sha256(
+                    operation.encode()
+                ).hexdigest()
+        # Python 3.12 lets a handler replace a record without changing other sinks.
+        return logging.makeLogRecord(
+            {
+                "name": record.name,
+                "levelname": record.levelname,
+                "levelno": record.levelno,
+                "created": record.created,
+                "msg": event,
+                "event": event,
+                "image_digest": self.image_digest,
+                **fields,
+            }
+        )
+
+
 def configure_logging(
     *,
     level: str = "INFO",
     secret_values: Iterable[str] = (),
     stream: TextIO | None = None,
     correlation_id: str | None = None,
+    hosted: bool = False,
 ) -> str:
     """Configure TRACE's JSON handler and return the invocation correlation ID."""
     invocation_id = correlation_id or str(uuid.uuid4())
@@ -124,6 +244,8 @@ def configure_logging(
     logger.propagate = False
 
     handler = logging.StreamHandler(stream or sys.stderr)
+    if hosted:
+        handler.addFilter(HostedEvents())
     handler.setFormatter(JsonFormatter(SecretRedactor(secret_values)))
     logger.addHandler(handler)
     return invocation_id

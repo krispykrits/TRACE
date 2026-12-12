@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-import logging
 import os
 import secrets
+import signal
 import sys
 import threading
 from collections.abc import Callable
@@ -59,6 +59,7 @@ from trace_app.investigation.workflow import (
     WorkflowOptions,
 )
 from trace_app.investigation.workflow_prompt import ASSESSMENT_PROMPT
+from trace_app.runtime.logging import configure_logging
 
 
 class SourceTools:
@@ -241,28 +242,16 @@ class HostedProcessor:
                 options=WorkflowOptions(evidence_only=self.provider is None),
             )
             try:
-                result = workflow.run()
-                logging.getLogger("trace_app.worker").info(
-                    "%s investigation_id=%s status=%s failure_code=%s",
-                    "job_completed"
-                    if result.execution_status == "completed"
-                    else "job_failed",
-                    job.investigation_id,
-                    result.execution_status,
-                    result.failure_code,
-                )
+                workflow.run()
             finally:
                 workflow.close()
 
 
 def main() -> None:
-    logging.basicConfig(
-        level=logging.WARNING,
-        format="%(asctime)s %(levelname)s %(name)s %(message)s",
-        stream=sys.stdout,
-    )
-    logging.getLogger("trace_app.worker").setLevel(logging.INFO)
-    logging.getLogger("trace_app.tools").setLevel(logging.INFO)
+    configure_logging(stream=sys.stdout, hosted=True)
+    stop = threading.Event()
+    signal.signal(signal.SIGTERM, lambda *_: stop.set())
+    signal.signal(signal.SIGINT, lambda *_: stop.set())
     if os.environ.get("TRACE_POSTGRES_AUTH") != "entra":
         raise ValueError("Hosted PostgreSQL requires Entra authentication.")
     dsn = os.environ["TRACE_POSTGRES_DSN"]
@@ -326,7 +315,7 @@ def main() -> None:
         HostedProcessor(dsn, profile, provider, pricing=pricing),
         lease_seconds=min(3600, (profile.policy.deadline_ms + 999) // 1000 + 10),
     )
-    worker.run(threading.Event())
+    worker.run(stop)
 
 
 if __name__ == "__main__":
