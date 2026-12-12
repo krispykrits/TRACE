@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 import secrets
 import time
 from collections.abc import Mapping
@@ -15,11 +14,14 @@ from trace_app.adapters.models.azure import (
     AzureResponsesTransport,
     load_azure_settings,
 )
-from trace_app.adapters.models.journal import ModelPricing, SqliteProviderJournal
 from trace_app.adapters.models.process import ProcessModelProvider
 from trace_app.adapters.retrieval.exact_scoring import LocalExactScorer
-from trace_app.adapters.storage.sqlite.execution import SqliteExecutionLedger
-from trace_app.adapters.storage.sqlite.workflow import SQLiteWorkflowStore
+from trace_app.adapters.storage.postgres.execution import PostgresExecutionLedger
+from trace_app.adapters.storage.postgres.model_journal import (
+    ConnectorJournal,
+    PostgresModelJournal,
+)
+from trace_app.adapters.storage.postgres.workflow import PostgresWorkflowStore
 from trace_app.adapters.tools.local import (
     LocalToolBackend,
     LocalToolSources,
@@ -41,8 +43,7 @@ from trace_app.investigation.provider import (
     AdmissionGuard,
     ModelCapabilities,
     ModelConfiguration,
-    ModelErrorCode,
-    ModelProviderError,
+    ModelPricing,
     ModelTransport,
 )
 from trace_app.investigation.provider_policy import (
@@ -83,20 +84,17 @@ def create_azure_model_provider(
     authority: EvidenceAuthority,
     scope: ProviderScope,
     prompts: Mapping[str, PromptTemplate],
-    journal_path: Path,
+    dsn: str,
     monthly_limit_nusd: int,
-    initial_spend_nusd: int,
     read_clock: Callable[[], float] = time.time,
     execution: ExecutionSession | None = None,
 ) -> PolicyModelProvider:
     """Explicit, policy-gated composition; a missing source authority never defaults."""
-    # The legacy local journal has only the reviewed Luna rate card.
-    if (settings.model_id, settings.model_version, settings.deployment_type) != (
-        "gpt-6-luna",
-        "2026-09-22",
-        "GlobalStandard",
-    ):
-        raise ModelProviderError(ModelErrorCode.CONFIGURATION)
+    identity = (settings.model_id, settings.model_version, settings.deployment_type)
+    input_limit = (
+        execution.policy if execution else ExecutionPolicy()
+    ).max_input_tokens
+    pricing = PostgresModelJournal.configured_pricing(dsn, identity, input_limit)
     guard = AdmissionGuard(secrets.token_bytes(32), read_clock)
     transport = AzureResponsesTransport(settings, api_key, guard)
     process = create_model_provider(
@@ -106,14 +104,13 @@ def create_azure_model_provider(
         credential_present=bool(api_key),
         admission_guard=guard,
     )
-    # Long-context cached-write input and long-context output ceiling rates.
-    # Conservative estimates, not an Azure account-wide billing hard cap.
-    journal = SqliteProviderJournal(
-        journal_path,
-        ModelPricing("azure-luna-global-ceiling-2026-09-22.v1", 250, 750),
+    journal_type = ConnectorJournal if execution is None else PostgresModelJournal
+    journal = journal_type(
+        dsn,
+        pricing,
         monthly_limit_nusd=monthly_limit_nusd,
-        initial_spend_nusd=initial_spend_nusd,
-        now=read_clock(),
+        pricing_identity=identity,
+        max_input_tokens=input_limit,
     )
     if execution is not None and execution.pricing != journal.pricing:
         raise ValueError(
@@ -140,9 +137,8 @@ def create_azure_model_provider_from_files(
     authority: EvidenceAuthority,
     scope: ProviderScope,
     prompts: Mapping[str, PromptTemplate],
-    journal_path: Path,
+    dsn: str,
     monthly_limit_nusd: int,
-    initial_spend_nusd: int,
     read_clock: Callable[[], float] = time.time,
     execution: ExecutionSession | None = None,
 ) -> PolicyModelProvider:
@@ -154,9 +150,8 @@ def create_azure_model_provider_from_files(
         authority=authority,
         scope=scope,
         prompts=prompts,
-        journal_path=journal_path,
+        dsn=dsn,
         monthly_limit_nusd=monthly_limit_nusd,
-        initial_spend_nusd=initial_spend_nusd,
         read_clock=read_clock,
         execution=execution,
     )
@@ -164,8 +159,7 @@ def create_azure_model_provider_from_files(
 
 def create_tool_session(
     *,
-    evidence_db: Path,
-    corpus_db: Path,
+    dsn: str,
     index_root: Path,
     scope: ToolScope,
     policy: ToolPolicy = ToolPolicy(),
@@ -173,9 +167,7 @@ def create_tool_session(
     execution: ExecutionSession | None = None,
 ) -> ToolSession:
     return ToolSession(
-        LocalToolBackend(
-            LocalToolSources(evidence_db, corpus_db, index_root), read_clock=read_clock
-        ),
+        LocalToolBackend(LocalToolSources(dsn, index_root), read_clock=read_clock),
         scope,
         LoggingToolAudit(),
         policy,
@@ -185,7 +177,7 @@ def create_tool_session(
 
 def create_execution_session(
     *,
-    evidence_db: Path,
+    dsn: str,
     identity: ExecutionIdentity,
     pricing: ModelPricing,
     policy: ExecutionPolicy = ExecutionPolicy(),
@@ -193,13 +185,13 @@ def create_execution_session(
 ) -> ExecutionSession:
     """Bind shared limits to an existing active durable job; no transport/source grants."""
     return ExecutionSession(
-        identity, policy, SqliteExecutionLedger(evidence_db), pricing, clock=clock
+        identity, policy, PostgresExecutionLedger(dsn), pricing, clock=clock
     )
 
 
 def create_investigation_workflow(
     *,
-    evidence_db: Path,
+    dsn: str,
     tools: ToolSession,
     provider: PolicyModelProvider | None,
     authority: EvidenceAuthority,
@@ -211,7 +203,7 @@ def create_investigation_workflow(
 ) -> BoundedInvestigation:
     """Explicit granted composition; no default source authority, model or reviewer."""
     return BoundedInvestigation(
-        SQLiteWorkflowStore(evidence_db),
+        PostgresWorkflowStore(dsn),
         tools,
         provider,
         authority,
@@ -232,6 +224,9 @@ def create_search_service(
 def create_local_investigator(
     profile_path: Path,
     *,
+    dsn: str,
+    principal: tuple[str, str],
+    pricing: ModelPricing,
     clock: Callable[[], float] = time.time,
     fixture_provider: Callable[
         [ProviderScope, EvidenceAuthority, ExecutionSession], PolicyModelProvider
@@ -244,22 +239,20 @@ def create_local_investigator(
         LocalInvestigatorProfile,
         LocalSupportReviews,
     )
-    from trace_app.adapters.storage.sqlite.investigations import (
-        SQLiteInvestigationStore,
+    from trace_app.adapters.storage.postgres.offline import (
+        OfflineInvestigationStore,
     )
-    from trace_app.adapters.storage.sqlite.reports import SQLiteReportReader
+    from trace_app.adapters.storage.postgres.reports import PostgresReportReader
     from trace_app.investigation.provider_policy import SourceAccessPolicy
     from trace_app.investigation.reports import ReportAccess
     from trace_app.investigation.tools import ToolScope
-    from trace_app.investigation.workflow import WORKFLOW_PROMPT
-    from trace_app.investigation.workflow_prompt import ASSESSMENT_PROMPT
 
-    profile = LocalInvestigatorProfile(profile_path, clock=clock)
-    jobs = SQLiteInvestigationStore(profile.evidence_db)
+    profile = LocalInvestigatorProfile(profile_path, dsn, clock=clock)
+    jobs = OfflineInvestigationStore(dsn, principal=principal)
 
     def snapshot() -> EvidenceSnapshot:
         profile.current()
-        with SQLiteInvestigationStore(profile.evidence_db, read_only=True) as store:
+        with OfflineInvestigationStore(dsn, read_only=True) as store:
             source_job = store.get_investigation(
                 profile.source_investigation_id,
                 access_scope=profile.evidence.access_scope,
@@ -273,7 +266,7 @@ def create_local_investigator(
     def reports(investigation_id: str) -> ReportAccess:
         scope = profile.scope(investigation_id)
         return ReportAccess(
-            SQLiteReportReader(profile.evidence_db),
+            PostgresReportReader(dsn, principal=principal),
             SourceAccessPolicy(
                 LocalEvidenceAuthority(profile, scope), scope, clock=clock
             ),
@@ -290,27 +283,24 @@ def create_local_investigator(
         identity = ExecutionIdentity(
             job.investigation_id,
             job.active_attempt_id,
-            "cli-" + job.investigation_id,
+            "offline-" + job.investigation_id,
             profile.evidence.access_scope,
         )
         authority = LocalEvidenceAuthority(profile, scope)
-        if provider_name not in ("azure", "evidence-only") and not (
+        if provider_name != "evidence-only" and not (
             provider_name == "offline-fixture" and fixture_provider is not None
         ):
             raise ValueError(
                 "Offline fixtures require the explicit development harness."
             )
-        pricing = ModelPricing("azure-luna-global-ceiling-2026-09-22.v1", 250, 750)
         execution = create_execution_session(
-            evidence_db=profile.evidence_db,
+            dsn=dsn,
             identity=identity,
             pricing=pricing,
             policy=profile.policy,
-            clock=clock,
         )
         tools = create_tool_session(
-            evidence_db=profile.evidence_db,
-            corpus_db=profile.corpus_db,
+            dsn=dsn,
             index_root=profile.index_root,
             scope=ToolScope(
                 job.investigation_id,
@@ -318,31 +308,19 @@ def create_local_investigator(
                 profile.evidence,
                 profile.knowledge,
             ),
-            policy=ToolPolicy(max_attempts=profile.policy.max_tool_calls),
+            policy=ToolPolicy(
+                max_attempts=profile.policy.max_tool_calls,
+                max_duration_ms=profile.policy.deadline_ms,
+                call_timeout_ms=profile.policy.tool_timeout_ms,
+            ),
             execution=execution,
             read_clock=lambda: datetime.fromtimestamp(clock(), UTC),
         )
         provider = None
         if provider_name == "offline-fixture" and fixture_provider is not None:
             provider = fixture_provider(scope, authority, execution)
-        if provider_name == "azure":
-            if os.environ.get("TRACE_ALLOW_PAID_LIVE") != "1":
-                raise ValueError("Azure requires explicit paid-live opt-in.")
-            data = profile.current()["azure"]
-            provider = create_azure_model_provider_from_files(
-                Path(data["setup_path"]),
-                Path(data["secrets_path"]),
-                authority=authority,
-                scope=scope,
-                prompts={WORKFLOW_PROMPT: ASSESSMENT_PROMPT},
-                journal_path=Path(data["journal_path"]),
-                monthly_limit_nusd=data["monthly_limit_nusd"],
-                initial_spend_nusd=data["initial_spend_nusd"],
-                execution=execution,
-                read_clock=clock,
-            )
         return create_investigation_workflow(
-            evidence_db=profile.evidence_db,
+            dsn=dsn,
             tools=tools,
             provider=provider,
             authority=authority,
@@ -362,7 +340,7 @@ def create_local_investigator(
         profile.check_job,
         clock=clock,
         lease_seconds=(profile.policy.deadline_ms + 999) // 1000 + 5,
-        allowed_providers=("azure", "evidence-only", "offline-fixture")
+        allowed_providers=("evidence-only", "offline-fixture")
         if fixture_provider
-        else ("azure", "evidence-only"),
+        else ("evidence-only",),
     )

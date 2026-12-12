@@ -20,10 +20,11 @@ from pathlib import Path
 from typing import Any
 
 from evaluation.scoring import SupportReview
+from scripts.postgres import database
 from trace_app.adapters.embeddings.sentence_transformers import LocalSentenceEncoder
 from trace_app.adapters.retrieval.local_index import build_index, load_index
 from trace_app.adapters.sources.curated_files import CuratedFileSource
-from trace_app.adapters.storage.sqlite.corpus import SQLiteCorpusStore
+from trace_app.adapters.storage.postgres.corpus import PostgresCorpusStore
 from trace_app.bootstrap import create_search_service as SearchService
 from trace_app.evidence.models import _parse_utc, format_utc
 from trace_app.knowledge.context import CONTEXT_VERSION, ContextAssembler, ContextBudget
@@ -606,7 +607,7 @@ def review_bundle(suite: dict[str, Any], *, reviews_path: Path = _REVIEW_PATH) -
 
 
 def _policy_checks(
-    store: SQLiteCorpusStore, generation_id: str, stale_ids: tuple[str, ...]
+    store: PostgresCorpusStore, generation_id: str, stale_ids: tuple[str, ...]
 ) -> list[dict[str, Any]]:
     if not stale_ids:
         return []
@@ -721,7 +722,7 @@ def run(
                 case_root = root / digest(canonical(state_key))
                 case_root.mkdir(mode=0o700)
                 store = stack.enter_context(
-                    SQLiteCorpusStore(case_root / "corpus.sqlite3")
+                    PostgresCorpusStore(stack.enter_context(database()))
                 )
                 corpus, _ = store.ingest(
                     _FixedSource(case_batch),
@@ -824,6 +825,9 @@ def run(
         "uv.lock",
         "evaluation/retrieval_quality.py",
         "evaluation/scoring.py",
+        "scripts/corpus.sql",
+        "src/trace_app/adapters/storage/postgres/schema.sql",
+        "scripts/postgres.py",
         "corpus/development/manifest.json",
     ] + [
         path.relative_to(_ROOT).as_posix()

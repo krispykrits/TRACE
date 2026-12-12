@@ -1,16 +1,17 @@
-"""Atomic SQLite corpus generations with current policy checks on every read."""
+"""Atomic Postgres corpus generations with current policy checks on every read."""
 
 from __future__ import annotations
 
 import logging
-import os
-import sqlite3
-import stat
 from contextlib import contextmanager
 from datetime import datetime
-from pathlib import Path
-from typing import Iterator, Literal
+from typing import Any, Iterator, Literal
 
+import psycopg
+from psycopg import IsolationLevel
+from psycopg.rows import dict_row
+
+from trace_app.adapters.storage.postgres.connection import connect
 from trace_app.evidence.models import _parse_utc, format_utc
 from trace_app.knowledge.generations import CorpusGeneration
 from trace_app.knowledge.models import (
@@ -31,20 +32,6 @@ from trace_app.knowledge.models import CorpusReadContext as CorpusReadContext
 from trace_app.knowledge.sources import CorpusBatch, CorpusSource
 
 _LOG = logging.getLogger("trace_app.corpus")
-_SCHEMA = (
-    "CREATE TABLE generations (id TEXT PRIMARY KEY, manifest TEXT NOT NULL)",
-    """CREATE TABLE chunks (generation_id TEXT REFERENCES generations(id) ON DELETE CASCADE,
-        chunk_id TEXT NOT NULL, document_id TEXT NOT NULL, payload TEXT NOT NULL,
-        PRIMARY KEY(generation_id, chunk_id))""",
-    """CREATE TABLE sources (document_id TEXT PRIMARY KEY, metadata TEXT NOT NULL,
-        status TEXT NOT NULL CHECK(status IN ('active','deleted','revoked')), withdrawn_at TEXT)""",
-    """CREATE TABLE revisions (document_id TEXT NOT NULL, source_revision TEXT NOT NULL,
-        content_sha256 TEXT NOT NULL, PRIMARY KEY(document_id, source_revision))""",
-    """CREATE TABLE versions (document_id TEXT NOT NULL, version TEXT NOT NULL,
-        fingerprint TEXT NOT NULL, PRIMARY KEY(document_id, version))""",
-    "CREATE TABLE current_generation (singleton INTEGER PRIMARY KEY CHECK(singleton=1), id TEXT NOT NULL)",
-    "CREATE INDEX chunks_document ON chunks(document_id)",
-)
 
 
 def _at(value: datetime) -> str:
@@ -53,101 +40,45 @@ def _at(value: datetime) -> str:
     return value.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
 
-class SQLiteCorpusStore:
+class PostgresCorpusStore:
     """Trusted local publisher plus scoped read adapter; no investigator mutations."""
 
-    def __init__(self, path: Path, *, read_only: bool = False) -> None:
-        if type(read_only) is not bool:
-            raise CorpusInputError("read_only requires a boolean.")
-        self._read_only = read_only
-        if path.is_symlink() or not path.parent.is_dir():
-            raise CorpusInputError(
-                "Corpus database requires a nonsymlink path and existing parent."
-            )
-        if path.exists():
-            mode = path.stat().st_mode
-            if not stat.S_ISREG(mode) or mode & 0o077:
-                raise CorpusInputError(
-                    "Corpus database must be a private regular file."
-                )
-        else:
-            if read_only:
-                raise CorpusInputError("Read-only corpus database must exist.")
-            descriptor = os.open(
-                path, os.O_CREAT | os.O_EXCL | os.O_RDWR | os.O_NOFOLLOW, 0o600
-            )
-            os.close(descriptor)
+    def __init__(self, dsn: str, *, read_only: bool = False) -> None:
         try:
-            target = path.resolve().as_uri() + "?mode=ro" if read_only else str(path)
-            self._connection = sqlite3.connect(
-                target, uri=read_only, isolation_level=None
+            self._connection: Any = connect(
+                dsn, autocommit=True, row_factory=dict_row, connect_timeout=5
             )
-            self._connection.row_factory = sqlite3.Row
-            self._connection.execute("PRAGMA foreign_keys=ON")
             if read_only:
-                self._connection.execute("PRAGMA query_only=ON")
-            else:
-                self._connection.execute("PRAGMA secure_delete=ON")
-            version = self._connection.execute("PRAGMA user_version").fetchone()[0]
-            tables = {
-                row["name"]
-                for row in self._connection.execute(
-                    "SELECT name FROM sqlite_master WHERE type='table'"
-                )
-            }
-            required = {
-                "generations",
-                "chunks",
-                "sources",
-                "revisions",
-                "versions",
-                "current_generation",
-            }
-            if (version == 0 and tables) or (version == 1 and tables != required):
-                raise CorpusDependencyError(
-                    "Database is not the expected corpus schema."
-                )
-            if read_only:
-                if version != 1:
-                    raise CorpusDependencyError(
-                        "Read-only corpus schema is incompatible."
-                    )
-                return
-            with self._transaction():
-                if version == 0:
-                    for statement in _SCHEMA:
-                        self._connection.execute(statement)
-                    self._connection.execute("PRAGMA user_version=1")
-                elif version != 1:
-                    raise CorpusDependencyError("Unsupported corpus database schema.")
-        except (sqlite3.Error, CorpusDependencyError) as error:
-            if hasattr(self, "_connection"):
-                self._connection.close()
-            raise CorpusDependencyError("Corpus database setup failed.") from error
+                self._connection.execute("SET default_transaction_read_only = on")
+            self._connection.isolation_level = (
+                IsolationLevel.REPEATABLE_READ
+                if read_only
+                else IsolationLevel.READ_COMMITTED
+            )
+        except psycopg.Error as error:
+            raise CorpusDependencyError("Corpus storage unavailable.") from error
 
-    def __enter__(self) -> SQLiteCorpusStore:
+    def __enter__(self) -> PostgresCorpusStore:
         return self
 
     def __exit__(self, *args: object) -> None:
         self._connection.close()
 
     @contextmanager
-    def _transaction(self) -> Iterator[None]:
+    def _transaction(self, *, writing: bool = False) -> Iterator[None]:
         try:
-            self._connection.execute("BEGIN" if self._read_only else "BEGIN IMMEDIATE")
-            yield
-            self._connection.execute("COMMIT")
-        except BaseException as error:
-            try:
-                if self._connection.in_transaction:
-                    self._connection.execute("ROLLBACK")
-            except sqlite3.Error:
-                pass  # Preserve the original failure when the connection itself failed.
-            if isinstance(error, sqlite3.Error):
-                raise CorpusDependencyError(
-                    "Corpus storage operation failed."
-                ) from error
-            raise
+            with self._connection.transaction():
+                if writing:
+                    self._connection.execute(
+                        "LOCK TABLE sources IN SHARE ROW EXCLUSIVE MODE"
+                    )
+                else:
+                    self._connection.execute(
+                        "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"
+                    )
+                yield
+        except psycopg.Error as error:
+            raise CorpusDependencyError("Corpus storage operation failed.") from error
 
     def ingest(
         self, source: CorpusSource, *, at: datetime, retain_until: str
@@ -186,11 +117,12 @@ class SQLiteCorpusStore:
             len(docs),
             len(chunks),
         )
-        with self._transaction():
+        with self._transaction(writing=True):
             for doc in docs:
                 metadata = doc.metadata
                 current = self._connection.execute(
-                    "SELECT * FROM sources WHERE document_id=?", (metadata.document_id,)
+                    "SELECT * FROM sources WHERE document_id=%s",
+                    (metadata.document_id,),
                 ).fetchone()
                 if current is not None:
                     prior = DocumentMetadata.from_dict(parse_json(current["metadata"]))
@@ -210,7 +142,7 @@ class SQLiteCorpusStore:
                             "Stale source updates cannot roll back current policy."
                         )
                 for row in self._connection.execute(
-                    "SELECT metadata FROM sources WHERE document_id<>?",
+                    "SELECT metadata FROM sources WHERE document_id<>%s",
                     (metadata.document_id,),
                 ):
                     other = DocumentMetadata.from_dict(parse_json(row["metadata"]))
@@ -222,11 +154,11 @@ class SQLiteCorpusStore:
                             "Source record is already assigned to another document."
                         )
                 revision = self._connection.execute(
-                    "SELECT * FROM revisions WHERE document_id=? AND source_revision=?",
+                    "SELECT * FROM revisions WHERE document_id=%s AND source_revision=%s",
                     (metadata.document_id, metadata.source_revision),
                 ).fetchone()
                 version = self._connection.execute(
-                    "SELECT * FROM versions WHERE document_id=? AND version=?",
+                    "SELECT * FROM versions WHERE document_id=%s AND version=%s",
                     (metadata.document_id, metadata.version),
                 ).fetchone()
                 if revision and revision["content_sha256"] != digest(doc.body):
@@ -245,7 +177,7 @@ class SQLiteCorpusStore:
                             "Superseded source/version cannot roll back current policy."
                         )
                 self._connection.execute(
-                    "INSERT OR IGNORE INTO revisions VALUES (?,?,?)",
+                    "INSERT INTO revisions VALUES (%s,%s,%s) ON CONFLICT DO NOTHING",
                     (
                         metadata.document_id,
                         metadata.source_revision,
@@ -253,15 +185,15 @@ class SQLiteCorpusStore:
                     ),
                 )
                 self._connection.execute(
-                    "INSERT OR IGNORE INTO versions VALUES (?,?,?)",
+                    "INSERT INTO versions VALUES (%s,%s,%s) ON CONFLICT DO NOTHING",
                     (metadata.document_id, metadata.version, doc.fingerprint()),
                 )
                 self._connection.execute(
-                    "INSERT INTO sources VALUES (?,?,'active',NULL) ON CONFLICT(document_id) DO UPDATE SET metadata=excluded.metadata",
+                    "INSERT INTO sources VALUES (%s,%s,'active',NULL) ON CONFLICT(document_id) DO UPDATE SET metadata=excluded.metadata",
                     (metadata.document_id, canonical(metadata.to_dict())),
                 )
             existing = self._connection.execute(
-                "SELECT manifest FROM generations WHERE id=?", (generation_id,)
+                "SELECT manifest FROM generations WHERE id=%s", (generation_id,)
             ).fetchone()
             if existing:
                 generation = CorpusGeneration.from_dict(
@@ -269,11 +201,11 @@ class SQLiteCorpusStore:
                 )
             else:
                 self._connection.execute(
-                    "INSERT INTO generations VALUES (?,?)",
+                    "INSERT INTO generations VALUES (%s,%s)",
                     (generation_id, canonical(generation.to_dict())),
                 )
-                self._connection.executemany(
-                    "INSERT INTO chunks VALUES (?,?,?,?)",
+                self._connection.cursor().executemany(
+                    "INSERT INTO chunks VALUES (%s,%s,%s,%s)",
                     (
                         (
                             generation_id,
@@ -285,7 +217,7 @@ class SQLiteCorpusStore:
                     ),
                 )
             self._connection.execute(
-                "INSERT INTO current_generation VALUES (1,?) ON CONFLICT(singleton) DO UPDATE SET id=excluded.id",
+                "INSERT INTO current_generation VALUES (1,%s) ON CONFLICT(singleton) DO UPDATE SET id=excluded.id",
                 (generation_id,),
             )
         _LOG.info(
@@ -338,7 +270,7 @@ class SQLiteCorpusStore:
                     ).fetchone()
                     generation_id = pointer["id"] if pointer else None
                 row = self._connection.execute(
-                    "SELECT manifest FROM generations WHERE id=?", (generation_id,)
+                    "SELECT manifest FROM generations WHERE id=%s", (generation_id,)
                 ).fetchone()
                 if row is None:
                     raise CorpusAccessError(
@@ -357,7 +289,7 @@ class SQLiteCorpusStore:
                 result = []
                 rows = self._connection.execute(
                     """SELECT c.payload,s.metadata,s.status FROM chunks c
-                    JOIN sources s ON c.document_id=s.document_id WHERE c.generation_id=?
+                    JOIN sources s ON c.document_id=s.document_id WHERE c.generation_id=%s
                     ORDER BY c.document_id,c.chunk_id""",
                     (generation_id,),
                 )
@@ -373,7 +305,7 @@ class SQLiteCorpusStore:
                 return tuple(
                     sorted(result, key=lambda c: (c.metadata.document_id, c.ordinal))
                 )
-        except (sqlite3.Error, ValueError, TypeError) as error:
+        except (psycopg.Error, ValueError, TypeError) as error:
             raise CorpusDependencyError(
                 "Corpus generation validation/read failed."
             ) from error
@@ -403,9 +335,9 @@ class SQLiteCorpusStore:
         at_text = _at(at)
         if reason not in ("deleted", "revoked"):
             raise CorpusInputError("Withdrawal reason is invalid.")
-        with self._transaction():
+        with self._transaction(writing=True):
             row = self._connection.execute(
-                "SELECT status FROM sources WHERE document_id=?", (document_id,)
+                "SELECT status FROM sources WHERE document_id=%s", (document_id,)
             ).fetchone()
             if row is None:
                 raise CorpusAccessError("Document is absent.")
@@ -413,12 +345,12 @@ class SQLiteCorpusStore:
             if row["status"] == "deleted":
                 reason = "deleted"
             self._connection.execute(
-                "UPDATE sources SET status=?,withdrawn_at=? WHERE document_id=?",
+                "UPDATE sources SET status=%s,withdrawn_at=%s WHERE document_id=%s",
                 (reason, at_text, document_id),
             )
             if reason == "deleted":
                 self._connection.execute(
-                    "DELETE FROM chunks WHERE document_id=?", (document_id,)
+                    "DELETE FROM chunks WHERE document_id=%s", (document_id,)
                 )
         _LOG.info(
             "Corpus source withdrawn.",
@@ -427,14 +359,14 @@ class SQLiteCorpusStore:
 
     def purge_expired(self, *, at: datetime) -> int:
         _at(at)
-        with self._transaction():
+        with self._transaction(writing=True):
             expired = []
             for row in self._connection.execute("SELECT id,manifest FROM generations"):
                 generation = CorpusGeneration.from_dict(parse_json(row["manifest"]))
                 if at >= _parse_utc(generation.retain_until):
                     expired.append(row["id"])
-            self._connection.executemany(
-                "DELETE FROM generations WHERE id=?", ((value,) for value in expired)
+            self._connection.cursor().executemany(
+                "DELETE FROM generations WHERE id=%s", ((value,) for value in expired)
             )
             self._connection.execute(
                 "DELETE FROM current_generation WHERE id NOT IN (SELECT id FROM generations)"

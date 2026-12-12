@@ -2,7 +2,7 @@
 
 ## Setup and first run
 
-Use Linux or WSL, CPython 3.12, GNU Make and uv 0.12.17. Run these commands from the repository root. The offline example uses temporary SQLite state and synthetic data. It needs no Azure credentials.
+Use Linux or WSL, CPython 3.12, GNU Make and uv 0.12.17. Run these commands from the repository root. Start [test PostgreSQL](#postgresql-integration) and export its connection string first. The demos use synthetic data and need no Azure credentials.
 
 ```sh
 make sync
@@ -19,7 +19,7 @@ The integration demo builds a timeline and resolves citations. The investigator 
 make check lint format-check type-check architecture-check test integration package-check
 ```
 
-This checks syntax, Ruff, mypy, import boundaries, unit and contract behavior, integration workflows and a wheel installed outside the checkout. Database cases skip when `TRACE_TEST_POSTGRES_DSN` is unset. Live model checks are separate and can incur charges.
+This checks syntax, Ruff, mypy, import boundaries, unit and contract behavior, integration workflows and a wheel installed outside the checkout. Only integration tests and offline runs require `TRACE_TEST_POSTGRES_DSN`. Live model checks are separate and can incur charges.
 
 ## PostgreSQL integration
 
@@ -32,15 +32,13 @@ docker run --rm -d --name trace-test -p 127.0.0.1:55432:5432 \
 docker exec trace-test pg_isready -h 127.0.0.1 -U trace_test -d trace_test
 ```
 
-Repeat the readiness check until it reports that the database accepts connections. If startup fails, inspect `docker logs trace-test`. Run the test once the instance is ready.
+Repeat the readiness check until it reports that the database accepts connections. If startup fails, inspect `docker logs trace-test`. Once ready, set the connection string in the shell used for demos, evaluation or integration tests.
 
 ```sh
-TRACE_TEST_POSTGRES_DSN=postgresql://trace_test:trace_test@127.0.0.1:55432/trace_test \
-  uv run --locked python -m unittest tests.integration.test_postgres_jobs -v
-docker stop trace-test
+export TRACE_TEST_POSTGRES_DSN=postgresql://trace_test:trace_test@127.0.0.1:55432/trace_test
 ```
 
-The test covers concurrent claims, cancellation, stale attempts, shared budgets and protected report access. It uses a local database and synthetic permissions. Entra and AKS require separate verification.
+Each offline run creates and drops a private schema. Run `make integration` to exercise concurrent claims, cancellation, stale attempts, shared budgets and protected report access. Stop the disposable database with `docker stop trace-test` when finished.
 
 ## Hosted application
 

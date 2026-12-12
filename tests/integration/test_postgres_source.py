@@ -11,13 +11,14 @@ from unittest.mock import MagicMock, patch
 
 from scripts.demo_investigator import Clock
 from scripts.investigator_fixture import prepare
+from scripts.postgres import database
 from trace_app.adapters.hosted import SourceTools
 from trace_app.adapters.sources.authority import LocalEvidenceAuthority
 from trace_app.adapters.sources.local_investigator import LocalInvestigatorProfile
 from trace_app.adapters.sources.postgres_investigator import PostgresInvestigatorProfile
+from trace_app.adapters.storage.postgres.corpus import PostgresCorpusStore
 from trace_app.adapters.storage.postgres.evidence import PostgresEvidenceStore
-from trace_app.adapters.storage.sqlite.corpus import SQLiteCorpusStore
-from trace_app.adapters.storage.sqlite.investigations import SQLiteInvestigationStore
+from trace_app.adapters.storage.postgres.offline import OfflineInvestigationStore
 from trace_app.adapters.tools.local import _read
 from trace_app.investigation.assessment_context import AssessmentBoundaryError
 from trace_app.investigation.models import StoreAccessError
@@ -29,13 +30,12 @@ from trace_app.investigation.provider_policy import (
 from trace_app.investigation.tools import ToolCall, ToolPolicy, ToolScope
 
 
-def synthetic_package(path):
-    old = LocalInvestigatorProfile(path, clock=Clock())
+def synthetic_package(path, dsn):
+    old = LocalInvestigatorProfile(path, dsn, clock=Clock())
     profile = json.loads(path.read_text())
     profile["schema_version"] = "postgres-investigator.v1"
-    for key in ("evidence_db", "corpus_db", "index_root"):
-        profile.pop(key)
-    with SQLiteInvestigationStore(old.evidence_db, read_only=True) as source:
+    profile.pop("index_root")
+    with OfflineInvestigationStore(old.dsn, read_only=True) as source:
         job = source.get_investigation(
             old.source_investigation_id, access_scope=old.evidence.access_scope
         )
@@ -44,22 +44,22 @@ def synthetic_package(path):
         )
     root = old.index_root / (old.index_root / "CURRENT").read_text().strip()
     manifest = json.loads((root / "manifest.json").read_text())
-    with SQLiteCorpusStore(old.corpus_db, read_only=True) as corpus:
+    with PostgresCorpusStore(old.dsn, read_only=True) as corpus:
         generation = json.loads(
             corpus._connection.execute(
-                "SELECT manifest FROM generations WHERE id=?",
+                "SELECT manifest FROM generations WHERE id=%s",
                 (manifest["corpus_generation_id"],),
-            ).fetchone()[0]
+            ).fetchone()["manifest"]
         )
         rows = corpus._connection.execute(
-            "SELECT c.payload, s.metadata, s.status FROM chunks c JOIN sources s ON c.document_id=s.document_id WHERE c.generation_id=?",
+            "SELECT c.payload, s.metadata, s.status FROM chunks c JOIN sources s ON c.document_id=s.document_id WHERE c.generation_id=%s",
             (manifest["corpus_generation_id"],),
         ).fetchall()
         chunks = [
             {
-                "chunk": json.loads(r[0]),
-                "current_metadata": json.loads(r[1]),
-                "status": r[2],
+                "chunk": json.loads(r["payload"]),
+                "current_metadata": json.loads(r["metadata"]),
+                "status": r["status"],
             }
             for r in rows
         ]
@@ -82,8 +82,9 @@ def synthetic_package(path):
 class PostgresSourceTest(unittest.TestCase):
     def test_scope_recheck_rejects_revoked_service(self):
         with TemporaryDirectory() as temp:
-            path = prepare(Path(temp) / "source")
-            _, package, _, _ = synthetic_package(path)
+            dsn = self.enterContext(database())
+            path = prepare(Path(temp) / "source", dsn)
+            _, package, _, _ = synthetic_package(path, dsn)
             profile = PostgresInvestigatorProfile(
                 "unused", "synthetic", clock=Clock(), source_loader=lambda: package
             )
@@ -101,8 +102,9 @@ class PostgresSourceTest(unittest.TestCase):
 
     def test_authority_checks_use_one_fresh_source_read(self):
         with TemporaryDirectory() as temp:
-            path = prepare(Path(temp) / "source")
-            _, package, _, _ = synthetic_package(path)
+            dsn = self.enterContext(database())
+            path = prepare(Path(temp) / "source", dsn)
+            _, package, _, _ = synthetic_package(path, dsn)
             loader = MagicMock(side_effect=lambda: copy.deepcopy(package))
             profile = PostgresInvestigatorProfile(
                 "unused", "synthetic", clock=Clock(), source_loader=loader
@@ -199,8 +201,9 @@ class PostgresSourceTest(unittest.TestCase):
 
     def test_evidence_and_knowledge_are_read_and_rechecked(self):
         with TemporaryDirectory() as temp:
-            path = prepare(Path(temp) / "source")
-            old, package, job, snapshot = synthetic_package(path)
+            dsn = self.enterContext(database())
+            path = prepare(Path(temp) / "source", dsn)
+            old, package, job, snapshot = synthetic_package(path, dsn)
             with patch.object(
                 PostgresInvestigatorProfile, "_package", return_value=package
             ):

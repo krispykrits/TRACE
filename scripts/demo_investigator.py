@@ -11,10 +11,11 @@ from pathlib import Path
 from typing import Any
 
 from scripts.demo_integration import AT, IntegrationFixture, integration_fixture
-from trace_app.adapters.models.journal import SqliteProviderJournal
+from scripts.postgres import FIXTURE_PRICING
 from trace_app.adapters.retrieval.local_index import load_index
-from trace_app.adapters.storage.sqlite.corpus import SQLiteCorpusStore
-from trace_app.adapters.storage.sqlite.investigations import SQLiteInvestigationStore
+from trace_app.adapters.storage.postgres.corpus import PostgresCorpusStore
+from trace_app.adapters.storage.postgres.model_journal import PostgresModelJournal
+from trace_app.adapters.storage.postgres.offline import OfflineInvestigationStore
 from trace_app.bootstrap import (
     create_execution_session,
     create_investigation_workflow,
@@ -26,7 +27,6 @@ from trace_app.investigation.provider import (
     AdmissionGuard,
     ModelConfiguration,
     ModelErrorCode,
-    ModelPricing,
     ModelProviderError,
     ModelReply,
     ModelRequest,
@@ -48,7 +48,7 @@ from trace_app.investigation.workflow_prompt import ASSESSMENT_PROMPT
 from trace_app.knowledge.models import canonical, digest
 from trace_app.runtime.logging import configure_logging
 
-DEMO_PRICING = ModelPricing("offline-simulation-price.v1", 1, 1)
+DEMO_PRICING = FIXTURE_PRICING
 DEMO_POLICY = ExecutionPolicy(
     configuration_id="bounded-workflow.v1",
     max_tool_calls=100,
@@ -185,7 +185,7 @@ class ScriptedModel:
 
 @dataclass
 class SyntheticAuthority:
-    """Explicit synthetic fixture grants plus fresh private SQLite source reads."""
+    """Explicit synthetic fixture grants plus fresh private PostgreSQL source reads."""
 
     fixture: IntegrationFixture
     scope: ProviderScope
@@ -200,9 +200,7 @@ class SyntheticAuthority:
         at = datetime.fromtimestamp(self.clock(), timezone.utc)
         root = self.fixture.root
         try:
-            with SQLiteInvestigationStore(
-                root / "evidence.sqlite3", read_only=True
-            ) as store:
+            with OfflineInvestigationStore(self.fixture.dsn, read_only=True) as store:
                 snapshot = store.get_snapshot(
                     scope.investigation_id,
                     access_scope=self.fixture.scope.evidence.access_scope,
@@ -230,7 +228,7 @@ class SyntheticAuthority:
                         value,
                     )
             index = load_index(root / "index")
-            with SQLiteCorpusStore(root / "corpus.sqlite3", read_only=True) as corpus:
+            with PostgresCorpusStore(self.fixture.dsn, read_only=True) as corpus:
                 chunks = corpus.read_chunks(
                     context=self.fixture.scope.knowledge,
                     at=at,
@@ -299,7 +297,7 @@ def compose(
     policy: ExecutionPolicy = DEMO_POLICY,
 ):
     clock = Clock()
-    with SQLiteInvestigationStore(fixture.root / "evidence.sqlite3") as store:
+    with OfflineInvestigationStore(fixture.dsn) as store:
         claimed = store.claim_next(at=AT, lease_seconds=120)
     assert claimed is not None and claimed.active_attempt_id is not None
     scope = ProviderScope("synthetic-workflow-operator", claimed.investigation_id)
@@ -310,15 +308,13 @@ def compose(
         fixture.scope.evidence.access_scope,
     )
     execution = create_execution_session(
-        evidence_db=fixture.root / "evidence.sqlite3",
+        dsn=fixture.dsn,
         identity=identity,
         pricing=DEMO_PRICING,
         policy=policy,
-        clock=clock,
     )
     tools = create_tool_session(
-        evidence_db=fixture.root / "evidence.sqlite3",
-        corpus_db=fixture.root / "corpus.sqlite3",
+        dsn=fixture.dsn,
         index_root=fixture.root / "index",
         scope=fixture.scope,
         policy=ToolPolicy(max_attempts=100, call_timeout_ms=10_000),
@@ -342,12 +338,10 @@ def compose(
         "scripted-model.v1",
         mode="offline_test",
     )
-    journal = SqliteProviderJournal(
-        fixture.root / "provider.sqlite3",
+    journal = PostgresModelJournal(
+        fixture.dsn,
         DEMO_PRICING,
         monthly_limit_nusd=20_000_000_000,
-        initial_spend_nusd=0,
-        now=clock(),
     )
     provider = PolicyModelProvider(
         configuration,
@@ -362,7 +356,7 @@ def compose(
         duration_clock=clock,
     )
     workflow = create_investigation_workflow(
-        evidence_db=fixture.root / "evidence.sqlite3",
+        dsn=fixture.dsn,
         tools=tools,
         provider=provider,
         authority=authority,

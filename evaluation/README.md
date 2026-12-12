@@ -1,6 +1,6 @@
 # Evaluating TRACE
 
-Run from the repository root after [setup](../docs/development.md). The commands below use synthetic inputs without contacting Azure. Keep evaluation labels, fault schedules, reviewer decisions and held-out answers outside application inputs, the search corpus and the runtime image.
+Run from the repository root with [test PostgreSQL](../docs/development.md#postgresql-integration) running and `TRACE_TEST_POSTGRES_DSN` exported. The commands below use synthetic inputs without contacting Azure. Keep evaluation labels, fault schedules, reviewer decisions and held-out answers outside application inputs, the search corpus and the runtime image.
 
 ## Investigation
 

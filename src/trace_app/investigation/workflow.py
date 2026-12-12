@@ -12,13 +12,10 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Callable, Protocol
 
-from trace_app.evidence.models import _parse_utc
 from trace_app.evidence.queries import EvidenceQuery
 from trace_app.investigation.assessment import ReportInputError
 from trace_app.investigation.assessment_context import (
     AssessmentBoundaryError,
-    AssessmentContext,
-    ToolCitationResolver,
 )
 from trace_app.investigation.assessment_schema import (
     AssessmentReport,
@@ -31,7 +28,6 @@ from trace_app.investigation.assessment_validation import (
 from trace_app.investigation.bundle import (
     BUNDLE_VERSION,
     EvidencePackage,
-    build_evidence_package,
 )
 from trace_app.investigation.diagnostics import safe_traceback
 from trace_app.investigation.execution import (
@@ -39,9 +35,20 @@ from trace_app.investigation.execution import (
     ExecutionRejected,
     ExecutionSession,
 )
+from trace_app.investigation.harness import (
+    WORKFLOW_PROMPT as WORKFLOW_PROMPT,
+)
+from trace_app.investigation.harness import (
+    InvestigationHarness,
+    merge_packages,
+    select_context,
+    source_content,
+)
+from trace_app.investigation.harness import (
+    WorkflowOptions as WorkflowOptions,
+)
 from trace_app.investigation.models import Investigation, StoreStateError
 from trace_app.investigation.provider import (
-    ModelCallBounds,
     ModelErrorCode,
     ModelProviderError,
 )
@@ -49,24 +56,19 @@ from trace_app.investigation.provider_policy import (
     AuthorizedEvidence,
     EvidenceAuthority,
     EvidenceSelection,
-    InvestigationFrame,
     PolicyModelProvider,
     ProtectedModelResponse,
-    ProviderCall,
     ProviderScope,
     Sensitivity,
     SourceAccessPolicy,
     SourceKind,
 )
 from trace_app.investigation.tools import (
-    EvidenceArguments,
-    KnowledgeArguments,
     ToolSession,
 )
-from trace_app.knowledge.models import canonical, digest
+from trace_app.knowledge.models import canonical
 
 WORKFLOW_VERSION = "bounded-investigator.v1"
-WORKFLOW_PROMPT = "investigation-assessment.v1"
 ARTIFACT_VERSION = "investigation-result.v2"
 WORKFLOW_TRANSITIONS = {
     "started": {"gathering"},
@@ -82,20 +84,6 @@ WORKFLOW_TRANSITIONS = {
     "failed": set(),
 }
 _ISSUED: weakref.WeakSet[WorkflowPublication] = weakref.WeakSet()
-
-
-@dataclass(frozen=True, slots=True)
-class WorkflowOptions:
-    next_check: bool = False
-    correction: bool = False
-    evidence_only: bool = False
-
-    def __post_init__(self) -> None:
-        if any(
-            type(value) is not bool
-            for value in (self.next_check, self.correction, self.evidence_only)
-        ):
-            raise ValueError("Workflow options require explicit booleans.")
 
 
 @dataclass(frozen=True, slots=True, weakref_slot=True, eq=False)
@@ -138,122 +126,6 @@ class WorkflowStore(Protocol):
     ) -> str: ...
     def publish(self, publication: WorkflowPublication, *, at: datetime) -> None: ...
     def fail(self, identity: ExecutionIdentity, code: str, *, at: datetime) -> str: ...
-
-
-def source_content(package: EvidencePackage) -> dict[str, tuple[str, str]]:
-    """Exact local projections; independent authorities must resolve current originals."""
-    if package.data is None:
-        return {}
-    data = package.data
-    result = {
-        event["evidence_id"]: (
-            event["record"]["source_revision"],
-            canonical({key: event[key] for key in ("kind", "record", "payload")}),
-        )
-        for event in data["timeline"]["events"]
-    }
-    context = data["knowledge"]["context"]["data"]
-    result.update(
-        {
-            p["citation_id"]: (
-                context["citations"][p["citation_id"]]["metadata"]["source_revision"],
-                canonical(
-                    {"passage": p, "citation": context["citations"][p["citation_id"]]}
-                ),
-            )
-            for p in context["passages"]
-        }
-    )
-    return result
-
-
-def select_context(
-    package: EvidencePackage,
-    scope: ProviderScope,
-    history: tuple[ProtectedModelResponse, ...] = (),
-) -> tuple[EvidencePackage, tuple[EvidenceSelection, ...]]:
-    """Keep bounded representatives; disclose every model-context omission locally."""
-    data = json.loads(canonical(package.data))
-    events = data["timeline"]["events"]
-    chosen: set[str] = set()
-    for kind, count in (("log", 2), ("metric", 1), ("deployment", 1)):
-        chosen.update(
-            e["evidence_id"] for e in [e for e in events if e["kind"] == kind][-count:]
-        )
-    passages = data["knowledge"]["context"]["data"]["passages"]
-    knowledge_ids = [p["citation_id"] for p in passages[:2]]
-    retained = {v.citation_id for prior in history for v in prior.citation_views(scope)}
-    data["model_context_omissions"] = {
-        "evidence": [
-            e["evidence_id"]
-            for e in events
-            if e["evidence_id"] not in chosen | retained
-        ],
-        "knowledge": [
-            p["citation_id"] for p in passages[2:] if p["citation_id"] not in retained
-        ],
-    }
-    prepared = EvidencePackage(
-        package.status,
-        data,
-        digest(canonical(data)),
-        scope.investigation_id,
-        package.audits,
-        None,
-    )
-    content = source_content(prepared)
-    ids = [
-        e["evidence_id"] for e in events if e["evidence_id"] in chosen
-    ] + knowledge_ids
-    selections = tuple(
-        EvidenceSelection(identity, content[identity][0], ("content",))
-        for identity in ids
-    )
-    return prepared, selections
-
-
-def merge_packages(
-    previous: EvidencePackage, current: EvidencePackage
-) -> EvidencePackage:
-    """Retain history mappings, with finite whole quotes and changed sources rejected."""
-    if previous.data is None or current.data is None:
-        raise AssessmentBoundaryError("invalid_context")
-    if previous.data["timeline"] != current.data["timeline"]:
-        raise AssessmentBoundaryError("citation_mismatch")
-    data = json.loads(canonical(current.data))
-    old = previous.data["knowledge"]["context"]["data"]
-    new = data["knowledge"]["context"]["data"]
-    passages = {p["citation_id"]: p for p in new["passages"]}
-    citations = dict(new["citations"])
-    for p in old["passages"]:
-        identity = p["citation_id"]
-        mapping = old["citations"][identity]
-        if identity in passages and (
-            passages[identity] != p or citations[identity] != mapping
-        ):
-            raise AssessmentBoundaryError("citation_mismatch")
-        passages[identity], citations[identity] = p, mapping
-    if len(passages) > 10:
-        raise AssessmentBoundaryError("invalid_context")
-    new.update(passages=list(passages.values()), citations=citations)
-    knowledge = data["knowledge"]["context"]
-    knowledge["used_bytes"] = len(canonical(new).encode())
-    knowledge["budget"] = {"max_bytes": 16_384, "max_passages": 10}
-    if knowledge["used_bytes"] > 16_384:
-        raise AssessmentBoundaryError("invalid_context")
-    knowledge["incomplete"] |= previous.data["knowledge"]["context"]["incomplete"]
-    knowledge["omitted"] += previous.data["knowledge"]["context"]["omitted"]
-    data["references"]["knowledge"] = sorted(citations)
-    data["missing_knowledge"] = not passages
-    data["incomplete"] |= previous.data["incomplete"]
-    return EvidencePackage(
-        "partial" if data["incomplete"] else "complete",
-        data,
-        digest(canonical(data)),
-        current.investigation_id,
-        previous.audits + current.audits,
-        None,
-    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -334,33 +206,24 @@ class BoundedInvestigation:
         options: WorkflowOptions = WorkflowOptions(),
         clock: Callable[[], float] = time.time,
     ) -> None:
-        if (
-            tools.execution is not execution
-            or tools.investigation_id != scope.investigation_id
-            or execution.identity.investigation_id != scope.investigation_id
-            or execution.identity.access_scope != tools.scope.evidence.access_scope
-            or provider is not None
-            and (provider.execution is not execution or provider.scope != scope)
-            or options.correction
-            and execution.policy.max_corrections < 1
-        ):
-            raise ValueError(
-                "Workflow requires matching scope and one shared execution policy."
-            )
-        self.store, self.tools, self.provider = store, tools, provider
+        self.harness = InvestigationHarness(tools, provider, execution, scope, options)
+        self.store = store
         self.authority, self.reviews, self.execution, self.scope = (
             authority,
             reviews,
             execution,
             scope,
         )
-        self.options, self._clock = options, clock
+        self._clock = clock
 
     def _at(self) -> datetime:
         return datetime.fromtimestamp(self._clock(), timezone.utc)
 
     def close(self) -> None:
-        self.store.close()
+        try:
+            self.store.close()
+        finally:
+            self.execution.close()
 
     def check_source_access(self, package: EvidencePackage) -> None:
         sources = source_content(package)
@@ -424,8 +287,10 @@ class BoundedInvestigation:
         try:
             job = self.store.get_investigation(self.execution.identity)
             if (
-                job.request.service not in self.tools.scope.evidence.allowed_services
-                or job.request.environment != self.tools.scope.evidence.environment
+                job.request.service
+                not in self.harness.tools.scope.evidence.allowed_services
+                or job.request.environment
+                != self.harness.tools.scope.evidence.environment
             ):
                 raise AssessmentBoundaryError("scope_mismatch")
             self.execution.checkpoint()
@@ -436,65 +301,46 @@ class BoundedInvestigation:
             knowledge_query = (
                 f"{job.request.service} incident errors latency deployments"
             )
-            package = self._gather(query, knowledge_query)
+            package = self.harness.gather(query, knowledge_query)
             artifacts.append(self._retain(package))
             self.check_source_access(package)
-            if self.options.evidence_only:
+            if self.harness.options.evidence_only:
                 self.execution.stop("completed")
                 self.store.phase(
                     self.execution.identity, "evidence_only", at=self._at()
                 )
                 status = "completed"
             else:
-                if self.provider is None:
+                if self.harness.provider is None:
                     raise ModelProviderError(ModelErrorCode.MODEL_UNAVAILABLE)
                 package, selections = select_context(package, self.scope)
                 self._phase("model")
-                response = self._generate(package, selections, job, "draft")
-                if self.options.next_check:
-                    draft = AssessmentReport.from_dict(
-                        response.structured_response(self.scope)
-                    )
-                    self._check_proposal(draft, package, response)
+                response = self.harness.generate(package, selections, job, "draft")
+                if self.harness.options.next_check:
                     self._phase("checking")
-                    result = self.tools.invoke(
-                        draft.next_check.name, draft.next_check.to_arguments()
+                    knowledge_query = self.harness.follow_up(
+                        package, response, knowledge_query
                     )
-                    if result.payload.status not in ("ok", "empty", "partial"):
-                        raise ExecutionRejected(result.payload.status)
-                    if isinstance(draft.next_check.arguments, KnowledgeArguments):
-                        knowledge_query = draft.next_check.arguments.request.query
                     self._phase("regathering")
                     package = merge_packages(
-                        package, self._gather(query, knowledge_query)
+                        package, self.harness.gather(query, knowledge_query)
                     )
                     artifacts.append(self._retain(package))
                     package, selections = select_context(
                         package, self.scope, (response,)
                     )
                     self._phase("refining")
-                    response = self._generate(
+                    response = self.harness.generate(
                         package, selections, job, "after_check", history=(response,)
                     )
                 self._phase("validating")
-                validator = AssessmentValidator(
-                    AssessmentContext.from_package(package, self.scope),
-                    ToolCitationResolver(
-                        self.tools, AssessmentContext.from_package(package, self.scope)
-                    ),
-                    self.reviews,
-                )
+                validator = self.harness.validator(package, self.reviews)
                 validation = validator.validate(
                     response, self.scope, _prepare_packet=True
                 )
-                if (
-                    validation.outcome == "rejected"
-                    and self.options.correction
-                    and validation.reason
-                    not in ("access_denied", "citation_denied", "invalid_review")
-                ):
+                if self.harness.options.should_correct(validation):
                     self._phase("correcting")
-                    response = self._generate(
+                    response = self.harness.generate(
                         package,
                         selections,
                         job,
@@ -522,7 +368,7 @@ class BoundedInvestigation:
                 if (
                     validation.outcome == "review_required"
                     and validation._review_packet_json is not None
-                    and self.tools.revalidate_scope()
+                    and self.harness.tools.revalidate_scope()
                 ):
                     self.check_source_access(package)
                     packet = json.loads(validation._review_packet_json)
@@ -678,8 +524,8 @@ class BoundedInvestigation:
         try:
             binding = self._binding(package)
             binding["configuration"] = (
-                self.provider.configuration_metadata()
-                if self.provider
+                self.harness.provider.configuration_metadata()
+                if self.harness.provider
                 else {"provider": "none", "mode": "evidence_only"}
             )
         except Exception:
@@ -687,98 +533,3 @@ class BoundedInvestigation:
         return self.store.retain(
             self.execution.identity, package, at=self._at(), access_binding=binding
         )
-
-    def _gather(self, query: EvidenceQuery, knowledge_query: str) -> EvidencePackage:
-        package = build_evidence_package(
-            self.tools,
-            investigation_id=self.scope.investigation_id,
-            query=query,
-            knowledge_query=knowledge_query,
-        )
-        if package.status == "failed":
-            detail = package.failure or {}
-            logging.getLogger("trace_app.worker").warning(
-                "evidence_failed investigation_id=%s tool=%s status=%s reason=%s",
-                self.scope.investigation_id,
-                detail.get("tool"),
-                detail.get("status"),
-                detail.get("reason"),
-                extra={"event": "workflow.evidence.failed"},
-            )
-            raise AssessmentBoundaryError("execution_failure")
-        return package
-
-    def _generate(
-        self,
-        package: EvidencePackage,
-        selections: tuple[EvidenceSelection, ...],
-        job: Investigation,
-        phase: str,
-        *,
-        history: tuple[ProtectedModelResponse, ...] = (),
-        reason: str | None = None,
-    ) -> ProtectedModelResponse:
-        assert self.provider is not None and package.data is not None
-        self.execution.checkpoint()
-        admitted = {s.evidence_id for s in selections}
-        for prior in history:
-            admitted.update(v.citation_id for v in prior.citation_views(self.scope))
-        frame = InvestigationFrame(
-            job.request.service,
-            job.request.environment,
-            job.request.window_start,
-            job.request.window_end,
-            tuple(
-                e["evidence_id"]
-                for e in package.data["timeline"]["events"]
-                if e["evidence_id"] in admitted
-            ),
-            AssessmentContext.from_package(package, self.scope).gaps(),
-            phase,
-            reason,
-        )
-        return self.provider.generate(
-            ProviderCall(
-                WORKFLOW_PROMPT,
-                selections,
-                ModelCallBounds(
-                    self.execution.policy.model_timeout_ms,
-                    self.execution.policy.max_model_response_bytes,
-                    self.execution.policy.max_output_tokens,
-                ),
-                history,
-                "correction" if phase == "correction" else "initial",
-                frame,
-            )
-        )
-
-    def _check_proposal(
-        self,
-        report: AssessmentReport,
-        package: EvidencePackage,
-        response: ProtectedModelResponse,
-    ) -> None:
-        assert package.data is not None
-        admitted = {v.citation_id for v in response.citation_views(self.scope)}
-        if (
-            not set(report.references()) <= admitted
-            or report.source_gaps
-            != AssessmentContext.from_package(package, self.scope).gaps()
-            or report.candidate.timeline_evidence_ids
-            != tuple(
-                e["evidence_id"]
-                for e in package.data["timeline"]["events"]
-                if e["evidence_id"] in admitted
-            )
-        ):
-            raise AssessmentBoundaryError("citation_not_admitted")
-        if isinstance(report.next_check.arguments, EvidenceArguments):
-            proposed = report.next_check.arguments.query
-            window = package.data["timeline"]["query"]
-            if not (
-                _parse_utc(window["window_start"])
-                <= _parse_utc(proposed.window_start)
-                <= _parse_utc(proposed.window_end)
-                <= _parse_utc(window["window_end"])
-            ):
-                raise AssessmentBoundaryError("next_check_outside_window")

@@ -17,6 +17,7 @@ from pathlib import Path
 from time import perf_counter
 from typing import Any
 
+from scripts.postgres import database
 from trace_app.adapters.embeddings.sentence_transformers import LocalSentenceEncoder
 from trace_app.adapters.retrieval.local_index import (
     build_index,
@@ -24,7 +25,7 @@ from trace_app.adapters.retrieval.local_index import (
     load_index,
 )
 from trace_app.adapters.sources.curated_files import CuratedFileSource
-from trace_app.adapters.storage.sqlite.corpus import SQLiteCorpusStore
+from trace_app.adapters.storage.postgres.corpus import PostgresCorpusStore
 from trace_app.bootstrap import create_search_service as SearchService
 from trace_app.knowledge.models import CorpusReadContext, canonical, digest, parse_json
 from trace_app.knowledge.ports import EncoderFailure, SearchMode, SearchRequest
@@ -100,7 +101,7 @@ def run() -> dict[str, Any]:
     attempts = []
     with tempfile.TemporaryDirectory(prefix="trace-retrieval-baseline-") as directory:
         root = Path(directory)
-        with SQLiteCorpusStore(root / "corpus.sqlite3") as store:
+        with database() as dsn, PostgresCorpusStore(dsn) as store:
             corpus, _ = store.ingest(
                 CuratedFileSource(_ROOT / "corpus/development"),
                 at=_AT,
@@ -146,6 +147,9 @@ def run() -> dict[str, Any]:
     sources = [
         "uv.lock",
         "evaluation/retrieval_baseline.py",
+        "scripts/corpus.sql",
+        "src/trace_app/adapters/storage/postgres/schema.sql",
+        "scripts/postgres.py",
         "corpus/development/manifest.json",
     ] + [
         path.relative_to(_ROOT).as_posix()

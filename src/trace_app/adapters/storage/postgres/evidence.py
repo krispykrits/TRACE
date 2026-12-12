@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 from dataclasses import asdict
+from typing import Any
 
 from trace_app.adapters.storage.postgres.workflow import PostgresWorkflowStore
 from trace_app.evidence.models import (
@@ -31,6 +32,27 @@ from trace_app.investigation.provider_policy import (
     SourceAccessPolicy,
 )
 from trace_app.knowledge.models import canonical
+
+
+def decode_snapshot(data: dict[str, Any]) -> EvidenceSnapshot:
+    entries = tuple(
+        EvidenceEntry(
+            item["kind"],
+            EvidenceRecord.from_dict(item["record"]),
+            {
+                "log": LogPayload,
+                "metric": MetricPayload,
+                "deployment": DeploymentPayload,
+            }[item["kind"]](**item["payload"]),
+        )
+        for item in data["entries"]
+    )
+    return EvidenceSnapshot(
+        entries,
+        data["window_start"],
+        data["window_end"],
+        tuple(SourceAvailability(**value) for value in data["sources"]),
+    )
 
 
 class PostgresEvidenceStore:
@@ -204,24 +226,7 @@ class PostgresEvidenceStore:
                     != row["fingerprint"]
                 ):
                     raise ValueError("Invalid snapshot fingerprint.")
-                entries = tuple(
-                    EvidenceEntry(
-                        item["kind"],
-                        EvidenceRecord.from_dict(item["record"]),
-                        {
-                            "log": LogPayload,
-                            "metric": MetricPayload,
-                            "deployment": DeploymentPayload,
-                        }[item["kind"]](**item["payload"]),
-                    )
-                    for item in data["entries"]
-                )
-                snapshot = EvidenceSnapshot(
-                    entries,
-                    data["window_start"],
-                    data["window_end"],
-                    tuple(SourceAvailability(**value) for value in data["sources"]),
-                )
+                snapshot = decode_snapshot(data)
                 if not snapshot.entries or len(snapshot.entries) > 256:
                     raise ValueError("Invalid snapshot size.")
                 selections, contents = self._selections(snapshot)

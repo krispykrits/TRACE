@@ -81,9 +81,8 @@ class AzureLiveProviderTests(unittest.TestCase):
                     "azure-health-json.v1",
                 )
             },
-            journal_path=Path(os.environ["TRACE_PROVIDER_JOURNAL_PATH"]),
+            dsn=os.environ["TRACE_POSTGRES_DSN"],
             monthly_limit_nusd=20_000_000_000,
-            initial_spend_nusd=int(os.environ["TRACE_INITIAL_SPEND_NUSD"]),
         )
         started = time.monotonic()
         result = provider.generate(

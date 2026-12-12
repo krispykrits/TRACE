@@ -5,13 +5,17 @@ from __future__ import annotations
 import argparse
 import contextlib
 import io
+import json
 import sys
 from dataclasses import asdict, replace
 from pathlib import Path
 from unittest.mock import patch
 
+import psycopg
+
 from scripts import investigator_suite as suite
 from scripts.demo_investigator import DEMO_POLICY, ScriptedModel
+from scripts.postgres import database
 from trace_app.adapters.tools.local import LocalToolBackend
 from trace_app.investigation.models import LogPayload
 from trace_app.knowledge.models import canonical
@@ -120,7 +124,17 @@ def execute(root: Path, mode: str) -> None:
         from trace_app.runtime.logging import configure_logging
 
         configure_logging(level="INFO")
-        suite.execute(root, "c01", "none", policy=policy, reviewed=False)
+        with database() as dsn:
+            suite.execute(root, "c01", "none", policy=policy, reviewed=False, dsn=dsn)
+            with psycopg.connect(dsn) as db:
+                journal_data = json.dumps(
+                    db.execute(
+                        "SELECT metadata FROM trace_model_attempts UNION ALL SELECT provenance FROM trace_model_redactions"
+                    ).fetchall()
+                )
+                if HIDDEN in journal_data or REMOVED in journal_data:
+                    raise AssertionError("Protected canary reached delivery or audit")
+                probes["audit_checked"] = True
     logs.append(stream.getvalue())
     result = (root / "result.json").read_text()
     execution = (root / "execution.json").read_text()

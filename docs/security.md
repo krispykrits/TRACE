@@ -4,7 +4,7 @@
 
 The [API](api.md) validates the Entra tenant, issuer, audience, delegated scope, signature and lifetime. PostgreSQL grants restrict the service, environment and available actions. Caller filters can narrow a grant. Only an authorized operator can provision a source package or change access.
 
-The API and worker use separate workload identities and verified TLS. Keep credentials in the deployment environment. Offline fixtures assume a trusted caller and filesystem. Synthetic identities have no authority over hosted data.
+The API and worker use separate workload identities and verified TLS. Keep credentials in the deployment environment. Offline fixtures require a trusted caller, a private filesystem and a [disposable PostgreSQL database](development.md#postgresql-integration). Synthetic identities have no authority over hosted data.
 
 ## What can leave the system
 

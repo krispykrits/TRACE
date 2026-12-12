@@ -5,7 +5,6 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import sqlite3
 import sys
 import time
 from dataclasses import asdict, replace
@@ -13,14 +12,18 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
+import psycopg
+
 from scripts.demo_investigator import Clock, ScriptedModel, ScriptedReviews
 from scripts.investigator_fixture import prepare
-from trace_app.adapters.models.journal import SqliteProviderJournal
+from scripts.postgres import FIXTURE_PRICING, PRINCIPAL
+from scripts.postgres import database as fixture_database
 from trace_app.adapters.sources.local_investigator import (
     LocalInvestigatorProfile,
     LocalSupportReviews,
 )
-from trace_app.adapters.storage.sqlite.investigations import SQLiteInvestigationStore
+from trace_app.adapters.storage.postgres.model_journal import PostgresModelJournal
+from trace_app.adapters.storage.postgres.offline import OfflineInvestigationStore
 from trace_app.adapters.tools.local import LocalToolBackend
 from trace_app.bootstrap import create_local_investigator
 from trace_app.investigation.assessment_context import AssessmentBoundaryError
@@ -92,20 +95,21 @@ def execute(
     *,
     policy: dict | None = None,
     reviewed: bool = True,
+    dsn: str,
 ) -> None:
     """Only a development generator case and explicit mechanical fault enter this process."""
     clock = Clock()
     prompt_id = COMPARISON_PROMPT_ID if policy is not None else WORKFLOW_PROMPT
     prompt = COMPARISON_PROMPT if policy is not None else ASSESSMENT_PROMPT
     profile_path = prepare(
-        root, case=case, transform=lambda snapshot: transform(snapshot, fault)
+        root, dsn, case=case, transform=lambda snapshot: transform(snapshot, fault)
     )
     if policy is not None:
         data = json.loads(profile_path.read_text())
         data["execution_policy"] = policy
         profile_path.write_text(json.dumps(data))
-    profile = LocalInvestigatorProfile(profile_path, clock=clock)
-    with SQLiteInvestigationStore(profile.evidence_db, read_only=True) as store:
+    profile = LocalInvestigatorProfile(profile_path, dsn, clock=clock)
+    with OfflineInvestigationStore(dsn, read_only=True) as store:
         snapshot = store.get_snapshot(
             profile.source_investigation_id, access_scope=profile.evidence.access_scope
         )
@@ -221,12 +225,10 @@ def execute(
             configuration,
             model,
             authority,
-            SqliteProviderJournal(
-                root / "provider.sqlite3",
+            PostgresModelJournal(
+                dsn,
                 execution.pricing,
                 monthly_limit_nusd=20_000_000_000,
-                initial_spend_nusd=0,
-                now=clock(),
             ),
             guard,
             scope,
@@ -240,7 +242,12 @@ def execute(
         app = None
         try:
             app = create_local_investigator(
-                profile_path, clock=clock, fixture_provider=provider
+                profile_path,
+                dsn=dsn,
+                principal=PRINCIPAL,
+                pricing=FIXTURE_PRICING,
+                clock=clock,
+                fixture_provider=provider,
             )
             if investigation_id is None:
                 data = app.investigate(
@@ -272,7 +279,7 @@ def execute(
     configuration = json.loads(profile_path.read_text())["fixture"]
     with (
         patch.object(LocalSupportReviews, "read", reviews),
-        patch("trace_app.investigation.workflow.WORKFLOW_PROMPT", prompt_id),
+        patch("trace_app.investigation.harness.WORKFLOW_PROMPT", prompt_id),
     ):
         started = time.perf_counter()
         if fault == "source_failure":
@@ -312,24 +319,24 @@ def execute(
     ):
         raise ValueError("Fixture grants unexpectedly changed.")
     write_private(root / "result.json", result)
-    with sqlite3.connect(profile.evidence_db) as database:
+    with psycopg.connect(dsn) as database:
         jobs = database.execute(
-            "SELECT investigation_id,status,failure_code FROM investigations WHERE investigation_id != ?",
+            "SELECT investigation_id,status,failure_code FROM trace_jobs WHERE investigation_id != %s",
             (profile.source_investigation_id,),
         ).fetchall()
         calls = [
             json.loads(row[0])
             for row in database.execute(
-                "SELECT metadata FROM execution_calls ORDER BY rowid"
+                "SELECT metadata FROM trace_execution_calls ORDER BY ordinal"
             )
         ]
         policies = [
             json.loads(row[0])
-            for row in database.execute("SELECT policy FROM execution_runs")
+            for row in database.execute("SELECT policy FROM trace_execution_runs")
         ]
         states = [
             json.loads(row[0])
-            for row in database.execute("SELECT state FROM execution_runs")
+            for row in database.execute("SELECT state FROM trace_execution_runs")
         ]
         artifacts = [
             {
@@ -338,7 +345,7 @@ def execute(
                 if k not in ("response_access", "evidence_access", "review_tasks")
             }
             for row in database.execute(
-                "SELECT metadata FROM workflow_artifacts WHERE role != 'untrusted_evidence'"
+                "SELECT metadata FROM trace_workflow_artifacts WHERE role != 'untrusted_evidence'"
             )
         ]
     records.update(
@@ -383,13 +390,15 @@ def main() -> int:
     parser.add_argument("--policy", type=Path)
     parser.add_argument("--unreviewed", action="store_true")
     args = parser.parse_args()
-    execute(
-        args.directory.absolute(),
-        args.case,
-        args.fault,
-        policy=json.loads(args.policy.read_text()) if args.policy else None,
-        reviewed=not args.unreviewed,
-    )
+    with fixture_database() as dsn:
+        execute(
+            args.directory.absolute(),
+            args.case,
+            args.fault,
+            dsn=dsn,
+            policy=json.loads(args.policy.read_text()) if args.policy else None,
+            reviewed=not args.unreviewed,
+        )
     return 0
 
 

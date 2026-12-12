@@ -3,21 +3,18 @@
 from __future__ import annotations
 
 import json
-import tempfile
 import time
 import unittest
-from datetime import datetime
-from pathlib import Path
 from typing import Any
 
 import jwt
 from cryptography.hazmat.primitives.asymmetric import rsa
 from fastapi.testclient import TestClient
 
+from scripts.postgres import database
 from trace_app.adapters.auth.entra import EntraAuthenticator
 from trace_app.adapters.http.api import create_app
-from trace_app.adapters.storage.sqlite.investigations import SQLiteInvestigationStore
-from trace_app.investigation.models import Investigation, InvestigationRequest
+from trace_app.adapters.storage.postgres.jobs import PostgresJobs
 from trace_app.investigation.provider import ModelErrorCode, ModelProviderError
 from trace_app.investigation.submission import (
     InvestigationGrant,
@@ -28,27 +25,6 @@ TENANT = "00000000-0000-0000-0000-000000000001"
 AUDIENCE = "00000000-0000-0000-0000-000000000002"
 OBJECT = "00000000-0000-0000-0000-000000000003"
 ISSUER = f"https://login.microsoftonline.com/{TENANT}/v2.0"
-
-
-class PerRequestSQLite:
-    def __init__(self, path: Path) -> None:
-        self.path = path
-
-    def submit(self, request: InvestigationRequest, *, at: datetime) -> Investigation:
-        with SQLiteInvestigationStore(self.path) as store:
-            return store.submit(request, at=at)
-
-    def get_investigation(
-        self, investigation_id: str, *, access_scope: str
-    ) -> Investigation:
-        with SQLiteInvestigationStore(self.path) as store:
-            return store.get_investigation(investigation_id, access_scope=access_scope)
-
-    def cancel(
-        self, investigation_id: str, *, access_scope: str, at: datetime
-    ) -> Investigation:
-        with SQLiteInvestigationStore(self.path) as store:
-            return store.cancel(investigation_id, access_scope=access_scope, at=at)
 
 
 class Grants:
@@ -96,7 +72,7 @@ class HTTPAPITests(unittest.TestCase):
             "window_start": "2026-01-01T00:00:00Z",
             "window_end": "2026-01-01T00:01:00Z",
         }
-        with tempfile.TemporaryDirectory() as directory:
+        with database(scope="scope:a") as dsn:
             grants = Grants()
 
             class Report:
@@ -110,7 +86,7 @@ class HTTPAPITests(unittest.TestCase):
             report = Report()
             app = create_app(
                 lambda _: InvestigationSubmission(
-                    PerRequestSQLite(Path(directory) / "jobs.sqlite")
+                    PostgresJobs(dsn, principal=(TENANT, OBJECT))
                 ),
                 auth,
                 grants,

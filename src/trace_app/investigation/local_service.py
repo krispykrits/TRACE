@@ -62,7 +62,7 @@ class LocalInvestigator:
         *,
         clock: Callable[[], float] = time.time,
         lease_seconds: int = 120,
-        allowed_providers: tuple[str, ...] = ("azure", "evidence-only"),
+        allowed_providers: tuple[str, ...] = ("evidence-only",),
     ) -> None:
         self.jobs, self.context, self.snapshot = jobs, context, snapshot
         self.workflow, self.reports, self.check_job = workflow, reports, check_job
@@ -117,7 +117,7 @@ class LocalInvestigator:
         }
         # Stable across processes/provider choices: changing a provider cannot replay a paid job.
         submission_key = (
-            "cli-"
+            "offline-"
             + hashlib.sha256(
                 json.dumps(request_values, sort_keys=True).encode()
             ).hexdigest()

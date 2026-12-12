@@ -232,9 +232,19 @@ class PostgresJobs:
             ).fetchone()
             return _job(row)
 
-    def claim(self, *, lease_seconds: int) -> Investigation | None:
+    def claim(
+        self,
+        *,
+        lease_seconds: int,
+        investigation_id: str | None = None,
+        access_scope: str | None = None,
+    ) -> Investigation | None:
         if type(lease_seconds) is not int or not 1 <= lease_seconds <= 3600:
             raise StoreInputError("Invalid lease duration.")
+        if (investigation_id is None) != (access_scope is None):
+            raise StoreInputError(
+                "A targeted claim requires both an investigation and a scope."
+            )
         with self._connection() as connection:
             connection.execute(
                 """UPDATE trace_jobs AS j SET status='failed', failure_code='access_denied',
@@ -259,8 +269,10 @@ class PostgresJobs:
                     (item["investigation_id"],),
                 )
             row = connection.execute(
-                """SELECT * FROM trace_jobs WHERE status='queued' ORDER BY created_at, investigation_id
-                LIMIT 1 FOR UPDATE SKIP LOCKED"""
+                """SELECT * FROM trace_jobs WHERE status='queued'
+                AND (%s::text IS NULL OR (investigation_id=%s AND access_scope=%s))
+                ORDER BY created_at, investigation_id LIMIT 1 FOR UPDATE SKIP LOCKED""",
+                (investigation_id, investigation_id, access_scope),
             ).fetchone()
             if row is None:
                 return None

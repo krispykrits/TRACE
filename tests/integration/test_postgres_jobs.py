@@ -137,7 +137,8 @@ class PostgresJobsTests(unittest.TestCase):
     def test_hosted_worker_and_protected_report(self) -> None:
         from scripts.demo_investigator import Clock
         from scripts.investigator_fixture import prepare
-        from tests.unit.test_postgres_source import synthetic_package
+        from scripts.postgres import database
+        from tests.integration.test_postgres_source import synthetic_package
         from trace_app.adapters.hosted import HostedProcessor, report_access
         from trace_app.adapters.sources.postgres_investigator import (
             PostgresInvestigatorProfile,
@@ -145,8 +146,9 @@ class PostgresJobsTests(unittest.TestCase):
         from trace_app.adapters.tools.postgres import PostgresToolBackend
 
         with tempfile.TemporaryDirectory() as directory:
-            path = prepare(Path(directory) / "source")
-            _, package, _, _ = synthetic_package(path)
+            with database() as dsn:
+                path = prepare(Path(directory) / "source", dsn)
+                _, package, _, _ = synthetic_package(path, dsn)
             config = package["profile"]
             config["principal_id"] = f"entra:{PRINCIPAL[0]}:{PRINCIPAL[1]}"
             config["expires_at"] = "2099-01-01T00:00:00Z"

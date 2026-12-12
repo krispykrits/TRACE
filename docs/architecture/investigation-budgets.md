@@ -1,6 +1,6 @@
 # Investigation budgets
 
-The [execution policy](../../src/trace_app/investigation/execution.py) bounds the full investigation and individual calls. The hosted worker reads its policy from the source profile at startup. The [PostgreSQL ledger](../../src/trace_app/adapters/storage/postgres/execution.py) binds each call to its active attempt and current grant. The local evaluation harness uses SQLite.
+The [execution policy](../../src/trace_app/investigation/execution.py) bounds the full investigation and individual calls. The hosted worker reads its policy from the source profile at startup. The [PostgreSQL ledger](../../src/trace_app/adapters/storage/postgres/execution.py) binds each call to its active attempt and current grant. Offline runs use this ledger in an isolated test schema.
 
 | Setting | Finite default | Supported ceiling |
 | --- | ---: | ---: |

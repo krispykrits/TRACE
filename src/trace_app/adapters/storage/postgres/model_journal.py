@@ -166,6 +166,34 @@ class PostgresModelJournal:
             raise ModelProviderError(ModelErrorCode.AUDIT)
         return str(month)
 
+    @staticmethod
+    def _authorize(connection: Any, metadata: dict[str, object]) -> None:
+        job = connection.execute(
+            """SELECT j.*, clock_timestamp() AS database_now FROM trace_jobs j
+            WHERE investigation_id=%s FOR UPDATE""",
+            (metadata["scope_id"],),
+        ).fetchone()
+        if (
+            job is None
+            or job["status"] != "running"
+            or job["active_attempt_id"] != metadata.get("attempt_id")
+            or job["lease_until"] is None
+            or job["lease_until"] <= job["database_now"]
+        ):
+            raise ModelProviderError(ModelErrorCode.POLICY)
+        grant = connection.execute(
+            """SELECT * FROM trace_principal_grants WHERE tenant_id=%s AND object_id=%s FOR SHARE""",
+            (job["submitted_tenant"], job["submitted_object"]),
+        ).fetchone()
+        if (
+            grant is None
+            or grant["access_scope"] != job["access_scope"]
+            or grant["environment"] != job["environment"]
+            or job["service"] not in grant["services"]
+            or "submit" not in grant["actions"]
+        ):
+            raise ModelProviderError(ModelErrorCode.POLICY)
+
     def begin(
         self,
         metadata: dict[str, object],
@@ -175,37 +203,18 @@ class PostgresModelJournal:
         now: float,
     ) -> None:
         try:
+            if (
+                self._max_input_tokens is not None
+                and input_allowance > self._max_input_tokens
+            ):
+                raise ModelProviderError(ModelErrorCode.BUDGET)
             reservation = self._pricing.estimate(input_allowance, output_allowance)
             with connect(
                 self._dsn, row_factory=dict_row, connect_timeout=5
             ) as connection:
                 month = self._budget(connection)
                 budget_column = self._budget_column(connection)
-                job = connection.execute(
-                    """SELECT j.*, clock_timestamp() AS database_now FROM trace_jobs j
-                    WHERE investigation_id=%s FOR UPDATE""",
-                    (metadata["scope_id"],),
-                ).fetchone()
-                if (
-                    job is None
-                    or job["status"] != "running"
-                    or job["active_attempt_id"] != metadata.get("attempt_id")
-                    or job["lease_until"] is None
-                    or job["lease_until"] <= job["database_now"]
-                ):
-                    raise ModelProviderError(ModelErrorCode.POLICY)
-                grant = connection.execute(
-                    """SELECT * FROM trace_principal_grants WHERE tenant_id=%s AND object_id=%s FOR SHARE""",
-                    (job["submitted_tenant"], job["submitted_object"]),
-                ).fetchone()
-                if (
-                    grant is None
-                    or grant["access_scope"] != job["access_scope"]
-                    or grant["environment"] != job["environment"]
-                    or job["service"] not in grant["services"]
-                    or "submit" not in grant["actions"]
-                ):
-                    raise ModelProviderError(ModelErrorCode.POLICY)
+                self._authorize(connection, metadata)
                 initial_row = connection.execute(
                     "SELECT initial_nusd FROM trace_model_months WHERE month=%s",
                     (month,),
@@ -401,3 +410,15 @@ class PostgresModelJournal:
             raise
         except (psycopg.Error, ValueError, KeyError, TypeError):
             raise ModelProviderError(ModelErrorCode.AUDIT) from None
+
+
+class ConnectorJournal(PostgresModelJournal):
+    """Run the opt-in synthetic connector probe against the same shared budget."""
+
+    @staticmethod
+    def _authorize(connection: Any, metadata: dict[str, object]) -> None:
+        if (
+            metadata.get("scope_id") != "azure-connector-live"
+            or "attempt_id" in metadata
+        ):
+            raise ModelProviderError(ModelErrorCode.POLICY)

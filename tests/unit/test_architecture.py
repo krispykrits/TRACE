@@ -19,7 +19,7 @@ class ArchitectureTests(unittest.TestCase):
     ) -> None:
         examples = {
             "knowledge/service.py": [
-                "from trace_app.adapters.storage import sqlite",
+                "from trace_app.adapters.storage import postgres",
                 "from ..adapters import storage",
                 "from trace_app import adapters",
                 "from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n import numpy",
@@ -59,26 +59,26 @@ class ArchitectureTests(unittest.TestCase):
             "investigation/assessment_validation.py": [
                 "from evaluation.scoring import SupportReview",
                 "from tests.fixtures.assessments import Reviews",
-                "from trace_app.adapters.storage.sqlite.corpus import SQLiteCorpusStore",
+                "from trace_app.adapters.storage.postgres.corpus import PostgresCorpusStore",
             ],
             "investigation/execution.py": [
-                "from trace_app.adapters.storage.sqlite.execution import SqliteExecutionLedger",
+                "from trace_app.adapters.storage.postgres.execution import PostgresExecutionLedger",
                 "from evaluation.scoring import evaluate",
                 "from tests.fixtures.execution import MemoryLedger",
             ],
             "investigation/reports.py": [
-                "from trace_app.adapters.storage.sqlite.reports import SQLiteReportReader",
+                "from trace_app.adapters.storage.postgres.reports import PostgresReportReader",
                 "from trace_app.adapters.sources.local_investigator import LocalSupportReviews",
                 "from scripts.investigator_fixture import prepare",
             ],
             "investigation/local_service.py": [
-                "from trace_app.adapters.storage.sqlite.investigations import SQLiteInvestigationStore",
+                "from trace_app.adapters.storage.postgres.offline import OfflineInvestigationStore",
                 "from trace_app.bootstrap import create_local_investigator",
             ],
             "investigation/workflow.py": [
                 "from evaluation.investigator import run",
                 "from evaluation.investigator_scoring import score_output",
-                "from trace_app.adapters.storage.sqlite.workflow import SQLiteWorkflowStore",
+                "from trace_app.adapters.storage.postgres.workflow import PostgresWorkflowStore",
                 "from scripts.demo_investigator import ScriptedModel",
                 "from evaluation.scoring import evaluate",
                 "from tests.fixtures.workflow import fixture",
@@ -91,7 +91,7 @@ class ArchitectureTests(unittest.TestCase):
                 "from trace_app.investigation.assessment_validation import AssessmentValidator",
                 "from trace_app.investigation.tools import ToolSession",
                 "from trace_app.adapters.tools.local import LocalToolBackend",
-                "from trace_app.adapters.storage.sqlite import investigations",
+                "from trace_app.adapters.storage.postgres import offline",
                 "from trace_app.knowledge.ports import CorpusReader",
                 "from trace_app.bootstrap import create_search_service",
                 "from tests.fixtures.model_provider import FakeModelTransport",
@@ -121,7 +121,7 @@ class ArchitectureTests(unittest.TestCase):
                 "knowledge/service.py": "from .ports import Encoder\nfrom trace_app.evidence.models import EvidenceRecord",
                 "bootstrap.py": "from trace_app.adapters.retrieval.exact_scoring import LocalExactScorer",
                 "adapters/models/process.py": "from trace_app.investigation.provider import ModelRequest\nfrom trace_app.runtime.logging import configure_logging",
-                "adapters/models/journal.py": "from trace_app.investigation.provider_policy import Redaction",
+                "adapters/storage/postgres/model_journal.py": "from trace_app.investigation.provider_policy import Redaction",
                 "adapters/models/azure.py": "import http.client\nimport ssl",
             }
             for filename, source in files.items():

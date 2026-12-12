@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-import sqlite3
-import tempfile
 import unittest
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
 
-from trace_app.adapters.storage.sqlite.investigations import SQLiteInvestigationStore
+import psycopg
+
+from scripts.postgres import PRINCIPAL, database
+from trace_app.adapters.storage.postgres.offline import OfflineInvestigationStore
 from trace_app.evidence.models import EvidenceRecord, SourceAvailability
 from trace_app.evidence.queries import (
     EvidenceQuery,
@@ -89,13 +89,11 @@ def _query(**changes: object) -> EvidenceQuery:
 
 class EvidenceQueryTests(unittest.TestCase):
     def setUp(self) -> None:
-        self.temp = tempfile.TemporaryDirectory(prefix="trace-query-")
-        self.addCleanup(self.temp.cleanup)
-        self.path = Path(self.temp.name) / "state.sqlite3"
+        self.dsn = self.enterContext(database())
 
     def _seed(
         self,
-        store: SQLiteInvestigationStore,
+        store: OfflineInvestigationStore,
         *,
         snapshot: EvidenceSnapshot | None = None,
     ) -> str:
@@ -107,6 +105,7 @@ class EvidenceQueryTests(unittest.TestCase):
                 access_scope=_SCOPE,
                 window_start=_START,
                 window_end=_END,
+                max_attempts=1,
             ),
             at=_NOW,
         )
@@ -120,7 +119,7 @@ class EvidenceQueryTests(unittest.TestCase):
         return investigation.investigation_id
 
     def test_inclusive_time_edges_filters_order_and_provenance(self) -> None:
-        with SQLiteInvestigationStore(self.path) as store:
+        with OfflineInvestigationStore(self.dsn, principal=PRINCIPAL) as store:
             investigation_id = self._seed(store, snapshot=_snapshot())
             service = EvidenceQueryService(store)
             result = service.query(investigation_id, _query(), context=_CONTEXT)
@@ -167,7 +166,7 @@ class EvidenceQueryTests(unittest.TestCase):
             )
 
     def test_event_time_not_collection_time_and_explicit_empty(self) -> None:
-        with SQLiteInvestigationStore(self.path) as store:
+        with OfflineInvestigationStore(self.dsn, principal=PRINCIPAL) as store:
             investigation_id = self._seed(store, snapshot=_snapshot())
             service = EvidenceQueryService(store)
             query = _query(
@@ -201,7 +200,7 @@ class EvidenceQueryTests(unittest.TestCase):
                 SourceAvailability("sanitized_export", "unavailable", "no_access"),
             )
         )
-        with SQLiteInvestigationStore(self.path) as store:
+        with OfflineInvestigationStore(self.dsn, principal=PRINCIPAL) as store:
             investigation_id = self._seed(store, snapshot=snapshot)
             service = EvidenceQueryService(store, max_limit=2)
             result = service.query(investigation_id, _query(limit=2), context=_CONTEXT)
@@ -226,7 +225,7 @@ class EvidenceQueryTests(unittest.TestCase):
                 service.query(investigation_id, _query(limit=3), context=_CONTEXT)
 
     def test_absent_source_manifest_is_not_a_complete_result(self) -> None:
-        with SQLiteInvestigationStore(self.path) as store:
+        with OfflineInvestigationStore(self.dsn, principal=PRINCIPAL) as store:
             investigation_id = self._seed(store, snapshot=_snapshot(sources=()))
             result = EvidenceQueryService(store).query(
                 investigation_id, _query(), context=_CONTEXT
@@ -236,7 +235,7 @@ class EvidenceQueryTests(unittest.TestCase):
             self.assertEqual(result.matching_count, 4)
 
     def test_scope_environment_service_and_direct_id_access(self) -> None:
-        with SQLiteInvestigationStore(self.path) as store:
+        with OfflineInvestigationStore(self.dsn, principal=PRINCIPAL) as store:
             investigation_id = self._seed(store, snapshot=_snapshot())
             service = EvidenceQueryService(store)
             order_only = TrustedQueryContext(_SCOPE, "test", ("order",))
@@ -290,7 +289,7 @@ class EvidenceQueryTests(unittest.TestCase):
             _query(service="order; DROP TABLE evidence")
         with self.assertRaisesRegex(StoreInputError, "allowed_services"):
             TrustedQueryContext(_SCOPE, "test", ())
-        with SQLiteInvestigationStore(self.path) as store:
+        with OfflineInvestigationStore(self.dsn, principal=PRINCIPAL) as store:
             investigation_id = self._seed(store, snapshot=_snapshot())
             service = EvidenceQueryService(store, max_window=timedelta(seconds=1))
             with self.assertRaisesRegex(StoreInputError, "max_window"):
@@ -306,7 +305,7 @@ class EvidenceQueryTests(unittest.TestCase):
                 )
 
     def test_missing_snapshot_and_database_failure_are_distinct(self) -> None:
-        with SQLiteInvestigationStore(self.path) as store:
+        with OfflineInvestigationStore(self.dsn, principal=PRINCIPAL) as store:
             investigation_id = self._seed(store)
             service = EvidenceQueryService(store)
             missing = service.query(investigation_id, _query(), context=_CONTEXT)
@@ -324,14 +323,14 @@ class EvidenceQueryTests(unittest.TestCase):
                 )
 
     def test_corrupted_stored_record_is_storage_failure(self) -> None:
-        with SQLiteInvestigationStore(self.path) as store:
+        with OfflineInvestigationStore(self.dsn, principal=PRINCIPAL) as store:
             investigation_id = self._seed(store, snapshot=_snapshot())
-        with sqlite3.connect(self.path) as database:
+        with psycopg.connect(self.dsn) as database:
             database.execute(
-                "UPDATE evidence SET record_json = ? WHERE investigation_id = ? AND evidence_id = ?",
-                ("{invalid", investigation_id, "ev-start"),
+                "UPDATE trace_snapshots SET body = %s WHERE investigation_id = %s",
+                ("{invalid", investigation_id),
             )
-        with SQLiteInvestigationStore(self.path) as store:
+        with OfflineInvestigationStore(self.dsn, principal=PRINCIPAL) as store:
             result = EvidenceQueryService(store).query(
                 investigation_id, _query(), context=_CONTEXT
             )
@@ -340,14 +339,14 @@ class EvidenceQueryTests(unittest.TestCase):
             self.assertEqual(result.entries, ())
 
     def test_incompatible_snapshot_schema_is_storage_failure(self) -> None:
-        with SQLiteInvestigationStore(self.path) as store:
+        with OfflineInvestigationStore(self.dsn, principal=PRINCIPAL) as store:
             investigation_id = self._seed(store, snapshot=_snapshot())
-        with sqlite3.connect(self.path) as database:
+        with psycopg.connect(self.dsn) as database:
             database.execute(
-                "UPDATE snapshots SET schema_version = ? WHERE investigation_id = ?",
+                "UPDATE trace_snapshots SET schema_version = %s WHERE investigation_id = %s",
                 ("2", investigation_id),
             )
-        with SQLiteInvestigationStore(self.path) as store:
+        with OfflineInvestigationStore(self.dsn, principal=PRINCIPAL) as store:
             result = EvidenceQueryService(store).query(
                 investigation_id, _query(), context=_CONTEXT
             )
@@ -356,9 +355,11 @@ class EvidenceQueryTests(unittest.TestCase):
             self.assertEqual(result.entries, ())
 
     def test_read_bound_survives_reopen_and_rejects_oversized_snapshot(self) -> None:
-        with SQLiteInvestigationStore(self.path) as store:
+        with OfflineInvestigationStore(self.dsn, principal=PRINCIPAL) as store:
             investigation_id = self._seed(store, snapshot=_snapshot())
-        with SQLiteInvestigationStore(self.path, max_records=2) as store:
+        with OfflineInvestigationStore(
+            self.dsn, principal=PRINCIPAL, max_records=2
+        ) as store:
             failed = EvidenceQueryService(store).query(
                 investigation_id, _query(), context=_CONTEXT
             )

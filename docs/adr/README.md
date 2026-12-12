@@ -1,6 +1,6 @@
 # Decision history
 
-These records describe decisions at the time they were made. See the [current architecture](../architecture.md) and [delivery plan](../planning/capstone-project-plan.md) for implementation and sequencing. The operator CLI was retired in [PR #104](https://github.com/krispykrits/TRACE/pull/104). Azure superseded AWS. SQLite is limited to local evaluation and tests while [#57](https://github.com/krispykrits/TRACE/issues/57) remains open.
+These records describe decisions at the time they were made. See the [current architecture](../architecture.md) and [delivery plan](../planning/capstone-project-plan.md) for implementation and sequencing. The operator CLI was retired in [PR #104](https://github.com/krispykrits/TRACE/pull/104). Azure superseded AWS. PostgreSQL now serves both hosted and offline runs.
 
 The links preserve the [original decision records](https://github.com/krispykrits/TRACE/tree/17068aa3c3ba3343a53c0b5a8b3ae5ff4aa436ba/docs/adr) at the last revision before consolidation. The two decisions referenced directly by evaluation inputs remain alongside this index.
 

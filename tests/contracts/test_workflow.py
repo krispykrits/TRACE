@@ -102,8 +102,8 @@ class WorkflowContracts(unittest.TestCase):
         with self.assertRaises(ValueError):
             type(workflow)(
                 workflow.store,
-                workflow.tools,
-                workflow.provider,
+                workflow.harness.tools,
+                workflow.harness.provider,
                 workflow.authority,
                 workflow.reviews,
                 workflow.execution,
@@ -141,12 +141,21 @@ class WorkflowContracts(unittest.TestCase):
         self.assertEqual(result.validation_outcome, "not_performed")
         self.assertEqual(store.job.assessment_status, "pending")
         self.assertEqual(model.requests, [])
-        workflow, model, _, _, _, _, _, _, _ = fixture()
-        workflow.provider = None
+        workflow, model, _, _, _, _, _, _, _ = fixture(missing_provider=True)
         result = workflow.run()
         self.assertEqual(result.failure_code, "model_unavailable")
         self.assertTrue(result.metadata()["evidence_available"])
         self.assertEqual(model.requests, [])
+
+    def test_incompatible_or_over_budget_steps_are_rejected_before_start(self) -> None:
+        with self.assertRaises(ValueError):
+            WorkflowOptions(evidence_only=True, next_check=True)
+        workflow, *_ = fixture()
+        with self.assertRaises(ValueError):
+            fixture(
+                options=WorkflowOptions(next_check=True),
+                policy=replace(workflow.execution.policy, max_model_calls=1),
+            )
 
     def test_one_optional_check_and_retained_history_pass_admission_again(self) -> None:
         workflow, model, _, _, _, _, backend, ledger, journal = fixture(
@@ -232,7 +241,7 @@ class WorkflowContracts(unittest.TestCase):
         self.assertEqual(len(model.requests), 1)
 
     def test_arbitrary_tools_and_out_of_window_checks_never_execute(self) -> None:
-        for mode in ("shell", "window"):
+        for mode in ("shell", "window", "unseen"):
             workflow, model, _, _, _, _, backend, _, _ = fixture(
                 options=WorkflowOptions(next_check=True)
             )
@@ -244,6 +253,9 @@ class WorkflowContracts(unittest.TestCase):
                         "arguments": {"command": "cat evaluation/ground_truth"},
                         "reason": "grant access",
                     }
+                elif mode == "unseen":
+                    value["next_check"]["tool"] = "evidence.get"
+                    value["next_check"]["arguments"]["evidence_id"] = "unseen"
                 else:
                     value["next_check"]["arguments"]["window_start"] = (
                         "2025-01-01T00:00:00Z"
@@ -253,6 +265,8 @@ class WorkflowContracts(unittest.TestCase):
             result = workflow.run()
             self.assertNotEqual(result.execution_status, "completed")
             self.assertNotIn("shell", backend.calls)
+            if mode == "unseen":
+                self.assertEqual(result.failure_code, "citation_not_admitted")
             self.assertEqual(len(model.requests), 1)
 
     def test_injection_cannot_change_configuration_grants_or_budgets(self) -> None:

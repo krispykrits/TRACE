@@ -36,7 +36,12 @@ def _source_hashes() -> dict[str, str]:
         for folder in ("src/trace_app", "evaluation", "scripts")
         for path in (ROOT / folder).rglob("*.py")
     ]
-    paths += [ROOT / "pyproject.toml", ROOT / "uv.lock"]
+    paths += [
+        ROOT / "pyproject.toml",
+        ROOT / "uv.lock",
+        ROOT / "scripts/corpus.sql",
+        ROOT / "src/trace_app/adapters/storage/postgres/schema.sql",
+    ]
     return {
         path.relative_to(ROOT).as_posix(): _sha(_read(path)) for path in sorted(paths)
     }
@@ -265,6 +270,9 @@ def run(output: Path, *, mode: str = "offline_fixture") -> dict[str, Any]:
                     cwd=ROOT,
                     env={
                         "PATH": os.environ.get("PATH", os.defpath),
+                        "TRACE_TEST_POSTGRES_DSN": os.environ[
+                            "TRACE_TEST_POSTGRES_DSN"
+                        ],
                         "OPENBLAS_NUM_THREADS": "1",
                         "OMP_NUM_THREADS": "1",
                     },

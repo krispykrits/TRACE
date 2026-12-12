@@ -5,17 +5,18 @@ from __future__ import annotations
 import argparse
 import json
 import tempfile
-from contextlib import contextmanager
-from dataclasses import dataclass
+from contextlib import ExitStack, contextmanager
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Callable, Iterator
 
 from scripts.demo.scenarios import ScenarioConfig, ScenarioSession
+from scripts.postgres import PRINCIPAL, database
 from trace_app.adapters.retrieval.local_index import build_index
 from trace_app.adapters.sources.curated_files import CuratedFileSource
-from trace_app.adapters.storage.sqlite.corpus import SQLiteCorpusStore
-from trace_app.adapters.storage.sqlite.investigations import SQLiteInvestigationStore
+from trace_app.adapters.storage.postgres.corpus import PostgresCorpusStore
+from trace_app.adapters.storage.postgres.offline import OfflineInvestigationStore
 from trace_app.bootstrap import create_tool_session
 from trace_app.evidence.queries import EvidenceQuery, TrustedQueryContext
 from trace_app.investigation.bundle import build_evidence_package
@@ -31,6 +32,7 @@ AT = datetime(2026, 10, 12, 12, tzinfo=UTC)
 @dataclass(frozen=True, slots=True)
 class IntegrationFixture:
     root: Path
+    dsn: str = field(repr=False)
     scope: ToolScope
     query: EvidenceQuery
 
@@ -42,8 +44,7 @@ class IntegrationFixture:
         at: datetime = AT,
     ) -> ToolSession:
         return create_tool_session(
-            evidence_db=self.root / "evidence.sqlite3",
-            corpus_db=self.root / "corpus.sqlite3",
+            dsn=self.dsn,
             index_root=self.root / "index",
             scope=scope or self.scope,
             policy=policy or ToolPolicy(max_attempts=64, call_timeout_ms=10_000),
@@ -56,14 +57,20 @@ def integration_fixture(
     case_id: str = "c01",
     *,
     limit: int = 100,
+    dsn: str | None = None,
     transform: Callable[[EvidenceSnapshot], EvidenceSnapshot] | None = None,
 ) -> Iterator[IntegrationFixture]:
     """Explicit synthetic setup; neither evaluator labels nor expected calls loaded."""
-    with tempfile.TemporaryDirectory(prefix="trace-s4-integration-") as directory:
+    with ExitStack() as stack:
+        directory = stack.enter_context(
+            tempfile.TemporaryDirectory(prefix="trace-s4-integration-")
+        )
+        if dsn is None:
+            dsn = stack.enter_context(database())
         root = Path(directory)
         replay = ScenarioSession(ScenarioConfig(case_id, 17)).replay(collected_at=AT)
         snapshot = transform(replay.snapshot) if transform else replay.snapshot
-        with SQLiteInvestigationStore(root / "evidence.sqlite3") as store:
+        with OfflineInvestigationStore(dsn, principal=PRINCIPAL) as store:
             investigation = store.submit(
                 InvestigationRequest(
                     "s4-integration",
@@ -72,6 +79,7 @@ def integration_fixture(
                     "local:synthetic",
                     snapshot.window_start,
                     snapshot.window_end,
+                    max_attempts=1,
                 ),
                 at=AT,
             )
@@ -88,7 +96,7 @@ def integration_fixture(
             "development_reference",
             "2026-01-01T00:00:17Z",
         )
-        with SQLiteCorpusStore(root / "corpus.sqlite3") as corpus:
+        with PostgresCorpusStore(dsn) as corpus:
             generation, _ = corpus.ingest(
                 CuratedFileSource(ROOT / "corpus/development"),
                 at=AT,
@@ -112,6 +120,7 @@ def integration_fixture(
         )
         yield IntegrationFixture(
             root,
+            dsn,
             scope,
             EvidenceQuery(snapshot.window_start, snapshot.window_end, limit),
         )

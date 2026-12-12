@@ -8,7 +8,7 @@ import os
 import subprocess
 import sys
 from contextlib import nullcontext
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Callable
@@ -42,12 +42,8 @@ from trace_app.knowledge.models import (
 
 @dataclass(frozen=True, slots=True)
 class LocalToolSources:
-    evidence_db: Path
-    corpus_db: Path
+    dsn: str = field(repr=False)
     index_root: Path
-
-    def to_dict(self) -> dict[str, str]:
-        return {name: str(path.absolute()) for name, path in asdict(self).items()}
 
 
 class LoggingToolAudit:
@@ -97,7 +93,7 @@ def _run_process(
 
 
 class LocalToolBackend:
-    """No publisher handles are inherited; each worker opens mode=ro databases."""
+    """No publisher handles are inherited; each worker uses a read-only transaction."""
 
     def __init__(
         self,
@@ -113,7 +109,7 @@ class LocalToolBackend:
     ) -> ToolPayload:
         request = json.dumps(
             {
-                "sources": self._sources.to_dict(),
+                "index_root": str(self._sources.index_root.absolute()),
                 "name": call.name,
                 "arguments": call.to_arguments(),
                 "scope": asdict(scope),
@@ -127,6 +123,7 @@ class LocalToolBackend:
             request,
             timeout_ms=timeout_ms,
             max_bytes=policy.max_result_bytes,
+            extra_environment={"TRACE_TEST_POSTGRES_DSN": self._sources.dsn},
         )
         value = json.loads(output)
         if not isinstance(value, dict) or set(value) != {"status", "data", "reason"}:
@@ -169,12 +166,12 @@ def _read(
     if isinstance(call.arguments, EvidenceArguments):
         if reader is None:
             assert sources is not None
-            from trace_app.adapters.storage.sqlite.investigations import (
-                SQLiteInvestigationStore,
+            from trace_app.adapters.storage.postgres.offline import (
+                OfflineInvestigationStore,
             )
 
             try:
-                reader = SQLiteInvestigationStore(sources.evidence_db, read_only=True)
+                reader = OfflineInvestigationStore(sources.dsn, read_only=True)
             except StoreInputError as error:
                 raise StoreDependencyError(
                     "Configured evidence source is unavailable."
@@ -245,9 +242,9 @@ def _read(
     at = at or datetime.now(UTC)
     if corpus_reader is None:
         assert sources is not None
-        from trace_app.adapters.storage.sqlite.corpus import SQLiteCorpusStore
+        from trace_app.adapters.storage.postgres.corpus import PostgresCorpusStore
 
-        corpus_context: Any = SQLiteCorpusStore(sources.corpus_db, read_only=True)
+        corpus_context: Any = PostgresCorpusStore(sources.dsn, read_only=True)
     else:
         corpus_context = nullcontext(corpus_reader)
     with corpus_context as corpus:
@@ -343,7 +340,7 @@ def main() -> int:
         )
         call = ToolCall.parse(value["name"], value["arguments"], policy)
         sources = LocalToolSources(
-            **{key: Path(path) for key, path in value["sources"].items()}
+            os.environ["TRACE_TEST_POSTGRES_DSN"], Path(value["index_root"])
         )
         payload = _read(
             call,
