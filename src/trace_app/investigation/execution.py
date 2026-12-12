@@ -577,10 +577,18 @@ class ExecutionSession:
             else:
                 state.last_tool_outcome = final
             estimate = (
-                self.pricing.estimate(usage.input_tokens, usage.output_tokens)
+                (
+                    self.pricing.usage_estimate(usage)
+                    if self.pricing.retail_input_nusd is not None
+                    else self.pricing.estimate(usage.input_tokens, usage.output_tokens)
+                )
                 if active.dispatched
                 and usage.input_tokens is not None
                 and usage.output_tokens is not None
+                and (
+                    self.pricing.retail_input_nusd is None
+                    or usage.input_tokens <= self.policy.max_input_tokens
+                )
                 else None
             )
             return {
@@ -592,7 +600,7 @@ class ExecutionSession:
                 "estimated_cost_nusd": estimate,
                 "pricing_version": self.pricing.version,
                 "currency": "USD",
-                "cost_kind": "estimate",
+                "cost_kind": "estimate" if estimate is not None else "reservation",
                 "reserved_or_estimated_charge_nusd": self.pricing.estimate(
                     usage.input_tokens
                     if usage.input_tokens is not None

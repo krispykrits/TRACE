@@ -90,7 +90,13 @@ CREATE TABLE IF NOT EXISTS trace_model_budget (
     pricing TEXT NOT NULL,
     input_rate BIGINT NOT NULL,
     output_rate BIGINT NOT NULL,
-    lock_marker BOOLEAN NOT NULL DEFAULT FALSE CHECK (NOT lock_marker)
+    lock_marker BOOLEAN NOT NULL DEFAULT FALSE CHECK (NOT lock_marker),
+    model_id TEXT, model_version TEXT, deployment_type TEXT,
+    max_input_tokens INTEGER,
+    input_usd_per_million NUMERIC(20,6),
+    cached_input_usd_per_million NUMERIC(20,6),
+    cache_write_usd_per_million NUMERIC(20,6),
+    output_usd_per_million NUMERIC(20,6)
 );
 
 CREATE TABLE IF NOT EXISTS trace_model_months (

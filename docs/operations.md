@@ -5,9 +5,15 @@
 Use the [platform workload guide](https://github.com/krispykrits/trace-platform/tree/main/kubernetes/trace) for AKS settings and the [role grants](https://github.com/krispykrits/trace-platform/blob/main/azure/postgres/permissions.sql) for separate API and worker identities. Only the worker needs model inference permission.
 
 - For a new database, use the [current schema](../src/trace_app/adapters/storage/postgres/schema.sql). For an existing database, review its actual columns, backup and applicable [migrations](../src/trace_app/adapters/storage/postgres/migrations) before changing it. Historical migrations assume specific earlier schemas. Never replay them blindly against a fresh schema.
-- Verify `SHOW TIME ZONE` returns UTC. The current job adapter requires UTC timestamps. Configure verified TLS and Entra authentication. Each workload receives its own `TRACE_POSTGRES_DSN`.
+- Supply UTC request windows. The adapter converts PostgreSQL timestamps from the session time zone to UTC. Configure verified TLS and Entra authentication. Each workload receives its own `TRACE_POSTGRES_DSN`.
 - Set `TRACE_SOURCE_ID` to an existing authorized package in `trace_source_packages`. Check the source principal, grants, environment, services, expiry, capture window and execution policy. The API checks `trace_principal_grants` on each request.
 - For Azure mode, confirm the configured model, the shared `trace_model_budget` row, the current UTC month in `trace_model_months` and any outstanding reservations. Missing spending history blocks dispatch. Never assume an opening balance of zero.
+
+## Model configuration
+
+For an existing installation, apply [migration 003](../src/trace_app/adapters/storage/postgres/migrations/003_model_pricing.sql) before promoting an Azure worker. Preserve the current monthly balance and reservations. Configure the budget row with the verified model ID, version, deployment type, maximum input size and all four USD-per-million rates. The reservation ceilings must cover those rates. Match the worker's `AZURE_OPENAI_MODEL_ID`, `AZURE_OPENAI_MODEL_VERSION` and `AZURE_OPENAI_DEPLOYMENT_TYPE` to the row. The deployment name is separate from the model ID.
+
+The source profile's `execution_policy.deadline_ms` also bounds the tool session. For the planned 180-second profile, set it to `180000` and restart the worker after the approved change. A change in model identity or rates requires a matching worker configuration. Missing or mismatched pricing blocks dispatch.
 
 ## Processes and access
 

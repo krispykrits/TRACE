@@ -140,7 +140,10 @@ class ProcessModelProvider:
                     ModelErrorCode(envelope["error"]),
                     usage=(
                         ModelUsage(
-                            failed_usage["input_tokens"], failed_usage["output_tokens"]
+                            failed_usage["input_tokens"],
+                            failed_usage["output_tokens"],
+                            failed_usage.get("cached_tokens"),
+                            failed_usage.get("cache_write_tokens"),
                         )
                         if isinstance(failed_usage, dict)
                         else None
@@ -151,7 +154,12 @@ class ProcessModelProvider:
             reply = ModelReply(
                 envelope["structured_json"],
                 envelope["operation_id"],
-                ModelUsage(usage["input_tokens"], usage["output_tokens"]),
+                ModelUsage(
+                    usage["input_tokens"],
+                    usage["output_tokens"],
+                    usage.get("cached_tokens"),
+                    usage.get("cache_write_tokens"),
+                ),
                 reported_model=envelope.get("reported_model"),
                 request_sent=envelope.get("request_sent"),
             )

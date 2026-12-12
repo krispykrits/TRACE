@@ -23,7 +23,7 @@ This checks syntax, Ruff, mypy, import boundaries, unit and contract behavior, i
 
 ## PostgreSQL integration
 
-The suite **drops and recreates tables** in `trace_test`. Use a disposable PostgreSQL 16 instance with UTC sessions. The tests also create a temporary role. Never point them at a shared database.
+The suite **drops and recreates tables** in `trace_test`. Use a disposable PostgreSQL 16 instance. The tests also create a temporary role. Never point them at a shared database.
 
 ```sh
 docker run --rm -d --name trace-test -p 127.0.0.1:55432:5432 \

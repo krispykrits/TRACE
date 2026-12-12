@@ -135,9 +135,14 @@ class HostedProcessor:
             [ProviderScope, EvidenceAuthority, ExecutionSession], PolicyModelProvider
         ]
         | None = None,
+        *,
+        pricing: ModelPricing | None = None,
     ) -> None:
         self.dsn, self.profile = dsn, profile
         self.provider = provider
+        if provider is not None and pricing is None:
+            raise ValueError("A configured model rate card is required.")
+        self.pricing = pricing or ModelPricing("evidence-only.v1", 1, 1)
 
     def __call__(self, job: Investigation) -> None:
         if job.active_attempt_id is None:
@@ -205,7 +210,7 @@ class HostedProcessor:
                 identity,
                 self.profile.policy,
                 ledger,
-                ModelPricing("azure-luna-global-ceiling-2026-09-22.v1", 250, 750),
+                self.pricing,
             )
             tools = ToolSession(
                 SourceTools(self.profile),
@@ -220,6 +225,7 @@ class HostedProcessor:
                 LoggingToolAudit(),
                 ToolPolicy(
                     max_attempts=self.profile.policy.max_tool_calls,
+                    max_duration_ms=self.profile.policy.deadline_ms,
                     call_timeout_ms=self.profile.policy.tool_timeout_ms,
                 ),
                 execution=execution,
@@ -268,8 +274,17 @@ def main() -> None:
     profile = PostgresInvestigatorProfile(dsn, os.environ["TRACE_SOURCE_ID"])
     mode = os.environ.get("TRACE_WORKER_MODE", "azure")
     provider = None
+    pricing = None
     if mode == "azure":
         azure_settings = entra_settings(dict(os.environ))
+        pricing_identity = (
+            azure_settings.model_id,
+            azure_settings.model_version,
+            azure_settings.deployment_type,
+        )
+        pricing = PostgresModelJournal.configured_pricing(
+            dsn, pricing_identity, profile.policy.max_input_tokens
+        )
 
         def provider(
             scope: ProviderScope,
@@ -288,7 +303,11 @@ def main() -> None:
                 admission_guard=guard,
             )
             journal = PostgresModelJournal(
-                dsn, execution.pricing, monthly_limit_nusd=20_000_000_000
+                dsn,
+                execution.pricing,
+                monthly_limit_nusd=20_000_000_000,
+                pricing_identity=pricing_identity,
+                max_input_tokens=profile.policy.max_input_tokens,
             )
             return PolicyModelProvider(
                 azure_settings.configuration(),
@@ -304,7 +323,7 @@ def main() -> None:
         raise ValueError("Unsupported worker mode.")
     worker = InvestigationWorker(
         PostgresJobs(dsn),
-        HostedProcessor(dsn, profile, provider),
+        HostedProcessor(dsn, profile, provider, pricing=pricing),
         lease_seconds=min(3600, (profile.policy.deadline_ms + 999) // 1000 + 10),
     )
     worker.run(threading.Event())
