@@ -19,9 +19,9 @@ from tests.fixtures.provider_policy import (
     HttpResponse,
     azure_body,
 )
+from trace_app.adapters.identity import entra_token
 from trace_app.adapters.models.azure import (
     AzureResponsesTransport,
-    entra_token,
     load_azure_settings,
     load_entra_settings,
 )
@@ -46,8 +46,23 @@ class AzureContractTests(unittest.TestCase):
         credential = MagicMock()
         credential.__enter__.return_value = credential
         credential.get_token.return_value.token = "test-token"
-        with patch("azure.identity.DefaultAzureCredential", return_value=credential):
+        with (
+            patch.dict(
+                "os.environ",
+                {
+                    "AZURE_CLIENT_ID": "worker",
+                    "IDENTITY_ENDPOINT": "http://localhost/identity",
+                    "IDENTITY_HEADER": "fixture",
+                },
+                clear=True,
+            ),
+            patch(
+                "trace_app.adapters.identity.ManagedIdentityCredential",
+                return_value=credential,
+            ) as identity,
+        ):
             self.assertEqual(entra_token(), "test-token")
+        identity.assert_called_once_with(client_id="worker")
         credential.get_token.assert_called_once_with("https://ai.azure.com/.default")
 
     def test_spawned_entra_worker_reports_missing_identity(self) -> None:
@@ -63,7 +78,7 @@ class AzureContractTests(unittest.TestCase):
         )
         with patch.dict(
             "os.environ",
-            {"AZURE_TOKEN_CREDENTIALS": "WorkloadIdentityCredential"},
+            {},
             clear=True,
         ):
             with self.assertRaises(ModelProviderError) as failure:

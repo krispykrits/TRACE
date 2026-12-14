@@ -1,6 +1,6 @@
 # Investigation API
 
-The [internal FastAPI service](../src/trace_app/adapters/http/api.py) returns JSON. Investigation routes require an Entra delegated bearer token for the configured tenant, API audience and scope, plus a current database grant for the action, service and environment.
+The [IP-restricted FastAPI service](../src/trace_app/adapters/http/api.py) returns JSON. Investigation routes require an Entra delegated bearer token for the configured tenant, API audience and scope, plus a current database grant for the action, service and environment.
 
 | Method | Path | Success |
 | --- | --- | --- |
@@ -40,4 +40,4 @@ For a completed job, read the report and check `validation_outcome` and `assessm
 | 401 / 403 | Authentication failed or the principal lacks a required grant. |
 | 404 | Investigation or protected report unavailable to this caller. |
 | 409 | Submission key conflict or a job that can no longer be cancelled. |
-| 503 | Required storage or report service unavailable. |
+| 503 | Storage, worker notification or report access unavailable. Submission may already be committed. Retry the identical request with its original key. |

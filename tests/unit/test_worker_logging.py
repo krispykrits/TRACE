@@ -3,12 +3,38 @@ import unittest
 from unittest.mock import Mock
 
 from trace_app.adapters.tools.local import LoggingToolAudit
+from trace_app.adapters.wake import consume
 from trace_app.investigation.models import StoreDependencyError
 from trace_app.investigation.tools import ToolAudit
 from trace_app.investigation.worker import InvestigationWorker
 
 
 class WorkerLoggingTests(unittest.TestCase):
+    def test_wake_acknowledges_only_after_the_durable_queue_drains(self) -> None:
+        for interrupted in (False, True):
+            with self.subTest(interrupted=interrupted):
+                stop = threading.Event()
+                queue, worker = Mock(), Mock()
+
+                def process() -> bool:
+                    if interrupted:
+                        stop.set()
+                    return True
+
+                worker.run_once.side_effect = [True, False]
+                if interrupted:
+                    worker.run_once.side_effect = process
+                queue.delete_message.side_effect = lambda _: stop.set()
+                consume(queue, worker, stop)
+                queue.receive_message.assert_called_once_with(visibility_timeout=240)
+                if interrupted:
+                    queue.delete_message.assert_not_called()
+                else:
+                    self.assertEqual(worker.run_once.call_count, 2)
+                    queue.delete_message.assert_called_once_with(
+                        queue.receive_message.return_value
+                    )
+
     def test_worker_logs_safe_failure_details(self) -> None:
         queue = Mock()
         queue.claim.return_value.investigation_id = "investigation-1"

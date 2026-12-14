@@ -42,6 +42,6 @@ Each offline run creates and drops a private schema. Run `make integration` to e
 
 ## Hosted application
 
-The [environment example](../.env.example) lists process settings. The application reads the environment directly. It does not load `.env`. The API and worker require PostgreSQL with verified TLS, Entra Workload Identity and a configured source. The database test above is self-contained.
+The [environment example](../.env.example) lists process settings. The application reads the environment directly. It does not load `.env`. The API and worker require PostgreSQL with verified TLS, separate user-assigned managed identities and a configured source. The database test above is self-contained.
 
 See [operations](operations.md) for entry points and the [temporary browser client](../tools/investigation-client/README.md) for access to an authorized deployment. Confirm the worker mode before submitting a job.

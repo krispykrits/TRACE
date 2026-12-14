@@ -2,7 +2,7 @@
 
 ## Before starting
 
-Use the [platform workload guide](https://github.com/krispykrits/trace-platform/tree/main/kubernetes/trace) for AKS settings and the [role grants](https://github.com/krispykrits/trace-platform/blob/main/azure/postgres/permissions.sql) for separate API and worker identities. Only the worker needs model inference permission.
+Use the [platform workload guide](https://github.com/krispykrits/trace-platform/tree/main/azure/container-apps) for Container Apps settings and the [role grants](https://github.com/krispykrits/trace-platform/blob/main/azure/postgres/permissions.sql) for separate API and worker identities. Only the worker needs model inference permission.
 
 - For a new database, use the [current schema](../src/trace_app/adapters/storage/postgres/schema.sql). For an existing database, review its actual columns, backup and applicable [migrations](../src/trace_app/adapters/storage/postgres/migrations) before changing it. Historical migrations assume specific earlier schemas. Never replay them blindly against a fresh schema.
 - Supply UTC request windows. The adapter converts PostgreSQL timestamps from the session time zone to UTC. Configure verified TLS and Entra authentication. Each workload receives its own `TRACE_POSTGRES_DSN`.
@@ -19,17 +19,16 @@ The source profile's `execution_policy.deadline_ms` also bounds the tool session
 
 Use [process settings](../.env.example) from the deployment environment. The API entry point is `uvicorn trace_app.adapters.http.api:app_factory --factory --host 0.0.0.0 --port 8000`. The worker entry point is `python -m trace_app.adapters.hosted`.
 
-The AKS manifest selects `azure`. To run without model calls, explicitly configure the worker for `evidence-only` and verify its running configuration before submitting any work. Changing a setting on the client has no effect on the worker.
+The worker runs in `azure` mode unless configured for `evidence-only`. Confirm the running configuration before submission. A client setting cannot disable model calls. A missing `TRACE_WAKE_QUEUE_URL` selects continuous polling for the previous host and is unsafe with zero replicas.
 
-With authorized cluster access, check the rollout and forward the internal API to localhost.
+From the allowed workstation, get the hostname and check HTTPS.
 
 ```sh
-kubectl -n trace rollout status deployment/trace-api --timeout=5m
-kubectl -n trace rollout status deployment/trace-worker --timeout=5m
-kubectl -n trace port-forward svc/trace-api 18080:80
+export TRACE_API_HOST=$(az containerapp show -g rg-trace-apps-dev-wus3 -n trace-api --query properties.configuration.ingress.fqdn -o tsv)
+curl -fsS "https://$TRACE_API_HOST/healthz"
 ```
 
-In another terminal, run `curl -fsS http://127.0.0.1:18080/healthz`. A successful liveness response alone says nothing about the queue, grants or model. Use the [test client](../tools/investigation-client/README.md) with an approved capture to check [submission through report retrieval](api.md).
+Liveness alone does not confirm job processing. Verify a request without a token returns 401 on an investigation route and confirm another network is denied. Use the [test client](../tools/investigation-client/README.md) with an approved capture to check [submission through report retrieval](api.md).
 
 ## Release and recovery
 
@@ -37,21 +36,25 @@ The [publisher](../.github/workflows/publish-image.yml) checks the merged PR, pu
 
 | Symptom | First check |
 | --- | --- |
-| Job stays queued | Check the worker rollout, current database access, source profile and submitter grant. |
+| Job stays queued | Check the notification queue, scale rule, worker revision, database, source profile and submitter grant. After a submission timeout or 503, retry the identical body and key. |
 | Job fails or times out | Find the investigation ID in the worker logs. Compare the failing phase, tool duration, lease and execution deadline. |
 | `outcome_unknown` | Preserve the attempt and reservation. Reconcile dispatch and provider usage before deciding whether another request is safe. |
 | Report unavailable | Check status, current grants, source revision and review bindings. Use the protected API for inspection. |
 | Release regression | Stop promotion, check schema compatibility, select a previously approved digest in the platform workflow and verify both deployments. Preserve job and spending records. |
 
-To trace one job with authorized cluster access, set `ID` to its investigation ID. Query both workloads and compare `image_digest` during rollouts.
+Use the existing West US 3 Log Analytics workspace to trace one job across revisions. Substitute the approved investigation ID.
 
-```sh
-kubectl -n trace logs -l 'app in (trace-api,trace-worker)' --since=30m --tail=-1 |
-  jq -Rrc --arg id "$ID" 'fromjson? | select(.investigation_id == $id)'
+```kusto
+ContainerAppConsoleLogs
+| where TimeGenerated > ago(30m) and ContainerAppName in ("trace-api", "trace-worker")
+| extend entry = parse_json(Log)
+| where entry.investigation_id == "<investigation-id>"
+| project TimeGenerated, ContainerAppName, RevisionName, entry.event, entry.attempt_id, entry.image_digest
+| order by TimeGenerated asc
 ```
 
 Match `api.request` to `worker.job.started` by investigation ID. Group `workflow.phase` and `execution.call` by `attempt_id`. The `call_id` joins the execution ledger and the model journal's `request_id`. A dispatch event alone cannot confirm receipt. Missing usage or cost stays unknown. Check `worker.job.finished` against persisted status.
 
-On a queue outage the worker retries polling with a capped delay. On termination it drains the current attempt. After `worker.lease.expired` or `worker.outcome.unknown`, check the job and model reservation before any new submission.
+If the process stops before acknowledging a wake signal, the message becomes visible again after 240 seconds. Confirm that the job lease is shorter than this interval. A new signal can also drain older queued work. On termination it drains the current attempt. After `worker.lease.expired` or `worker.outcome.unknown`, check the job and model reservation before any new submission.
 
 Avoid sharing raw logs or private artifacts. Hosted restore, rollback, telemetry and teardown evidence are tracked in [#59](https://github.com/krispykrits/TRACE/issues/59), [#60](https://github.com/krispykrits/TRACE/issues/60) and [#108](https://github.com/krispykrits/TRACE/issues/108).

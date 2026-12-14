@@ -10,10 +10,10 @@ import threading
 from collections.abc import Callable
 from dataclasses import replace
 
+from trace_app.adapters.identity import entra_token
 from trace_app.adapters.models.azure import (
     AzureResponsesTransport,
     entra_settings,
-    entra_token,
 )
 from trace_app.adapters.models.process import ProcessModelProvider
 from trace_app.adapters.sources.authority import (
@@ -29,6 +29,7 @@ from trace_app.adapters.storage.postgres.reports import PostgresReportReader
 from trace_app.adapters.storage.postgres.workflow import PostgresWorkflowStore
 from trace_app.adapters.tools.local import LoggingToolAudit
 from trace_app.adapters.tools.postgres import PostgresToolBackend
+from trace_app.adapters.wake import consume, wake_queue
 from trace_app.evidence.models import _parse_utc
 from trace_app.investigation.assessment_context import AssessmentBoundaryError
 from trace_app.investigation.execution import ExecutionIdentity, ExecutionSession
@@ -315,7 +316,12 @@ def main() -> None:
         HostedProcessor(dsn, profile, provider, pricing=pricing),
         lease_seconds=min(3600, (profile.policy.deadline_ms + 999) // 1000 + 10),
     )
-    worker.run(stop)
+    queue = wake_queue()
+    if queue is None:
+        worker.run(stop)
+    else:
+        with queue:
+            consume(queue, worker, stop)
 
 
 if __name__ == "__main__":

@@ -24,6 +24,27 @@ class PostgresEntraTest(unittest.TestCase):
         )
         credential.get_token.assert_called_with(connection.POSTGRES_SCOPE)
 
+    def test_managed_identity_requires_the_selected_client_and_endpoint(self):
+        self.addCleanup(connection._credential.cache_clear)
+        with (
+            patch.dict(
+                "os.environ", {"TRACE_POSTGRES_AUTH": "entra"}, clear=True
+            ) as env,
+            patch("trace_app.adapters.identity.ManagedIdentityCredential") as identity,
+            patch.object(connection.psycopg, "connect") as connect,
+        ):
+            for name, value in (
+                ("IDENTITY_ENDPOINT", "http://localhost/identity"),
+                ("IDENTITY_HEADER", "fixture"),
+                ("AZURE_CLIENT_ID", "api"),
+            ):
+                with self.assertRaises(connection.psycopg.OperationalError):
+                    connection.connect(self.dsn)
+                env[name] = value
+            connect.assert_not_called()
+            connection.connect(self.dsn)
+            identity.assert_called_once_with(client_id="api")
+
     def test_rejects_password_or_unverified_tls(self):
         with patch.dict("os.environ", {"TRACE_POSTGRES_AUTH": "entra"}):
             for dsn in (

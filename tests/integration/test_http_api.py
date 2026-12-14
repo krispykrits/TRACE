@@ -8,7 +8,7 @@ import logging
 import time
 import unittest
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import jwt
 from cryptography.hazmat.primitives.asymmetric import rsa
@@ -18,6 +18,7 @@ from scripts.postgres import database
 from trace_app.adapters.auth.entra import EntraAuthenticator
 from trace_app.adapters.http.api import create_app
 from trace_app.adapters.storage.postgres.jobs import PostgresJobs
+from trace_app.investigation.models import StoreDependencyError
 from trace_app.investigation.provider import ModelErrorCode, ModelProviderError
 from trace_app.investigation.submission import (
     InvestigationGrant,
@@ -88,6 +89,7 @@ class HTTPAPITests(unittest.TestCase):
                     return {"report": "authorized"}
 
             report = Report()
+            wake = Mock(side_effect=StoreDependencyError("notification"))
             app = create_app(
                 lambda _: InvestigationSubmission(
                     PostgresJobs(dsn, principal=(TENANT, OBJECT))
@@ -95,6 +97,7 @@ class HTTPAPITests(unittest.TestCase):
                 auth,
                 grants,
                 lambda _principal, _job, _scope: report,
+                wake=wake,
             )
             logs = io.StringIO()
             configure_logging(stream=logs, hosted=True)
@@ -111,10 +114,19 @@ class HTTPAPITests(unittest.TestCase):
                     ).status_code,
                     401,
                 )
+                wake.assert_not_called()
+                self.assertEqual(
+                    client.post(
+                        "/investigations", json=request, headers=headers
+                    ).status_code,
+                    503,
+                )
+                wake.side_effect = None
                 submitted = client.post(
                     "/investigations", json=request, headers=headers
                 )
                 self.assertEqual(submitted.status_code, 202)
+                self.assertEqual(wake.call_count, 2)
                 job_id = submitted.json()["investigation_id"]
                 event = json.loads(logs.getvalue().splitlines()[-1])
                 self.assertEqual(event["request_id"], submitted.headers["X-Request-ID"])
