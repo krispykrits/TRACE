@@ -64,17 +64,18 @@ jobs:
       - name: Request deployment approval
         if: github.event_name == 'push' && steps.verify.outputs.publish == 'true'
         env:
-          GH_TOKEN: ${{ secrets.TRACE_PLATFORM_DISPATCH_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+          DISPATCH_TOKEN: ${{ secrets.TRACE_PLATFORM_DISPATCH_TOKEN }}
           IMAGE: ${{ steps.image.outputs.image }}
           SOURCE_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
-          [[ -n "$GH_TOKEN" ]] || { echo 'Missing TRACE_PLATFORM_DISPATCH_TOKEN' >&2; exit 1; }
-          current=$(curl --fail --silent --show-error --retry 3 https://api.github.com/repos/krispykrits/TRACE/commits/main | jq -er .sha)
+          [[ -n "$DISPATCH_TOKEN" ]] || { echo 'Missing TRACE_PLATFORM_DISPATCH_TOKEN' >&2; exit 1; }
+          current=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" | jq -er .sha)
           if [[ "$SOURCE_SHA" != "$current" ]]; then
             echo 'A newer TRACE commit exists; skipping this deployment request.'
             exit 0
           fi
           jq -n --arg image "$IMAGE" --arg source "$SOURCE_SHA" \
             '{ref:"main", inputs:{image:$image, source_sha:$source}}' |
-            gh api --method POST repos/krispykrits/trace-platform/actions/workflows/deploy.yml/dispatches --input -
+            GH_TOKEN="$DISPATCH_TOKEN" gh api --method POST repos/krispykrits/trace-platform/actions/workflows/deploy.yml/dispatches --input -
