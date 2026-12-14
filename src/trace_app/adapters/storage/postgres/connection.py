@@ -7,14 +7,11 @@ from typing import Any
 import psycopg
 from psycopg.conninfo import conninfo_to_dict
 
+from trace_app.adapters.identity import runtime_credential
+
 POSTGRES_SCOPE = "https://ossrdbms-aad.database.windows.net/.default"
 
-
-@lru_cache(maxsize=1)
-def _credential() -> Any:
-    from azure.identity import WorkloadIdentityCredential
-
-    return WorkloadIdentityCredential()
+_credential = lru_cache(maxsize=1)(runtime_credential)
 
 
 def connect(dsn: str, **kwargs: Any) -> Any:

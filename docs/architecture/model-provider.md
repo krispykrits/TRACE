@@ -1,6 +1,6 @@
 # Azure model access
 
-The [hosted worker](../../src/trace_app/adapters/hosted.py) uses Entra Workload Identity. The API never calls the model. Use [the environment example](../../.env.example) and [operating guide](../operations.md) for deployment settings. Separate opt-in local connector checks use private files.
+The [hosted worker](../../src/trace_app/adapters/hosted.py) uses its own user-assigned managed identity. The API never calls the model. Use [the environment example](../../.env.example) and [operating guide](../operations.md) for deployment settings. Separate opt-in local connector checks use private files.
 
 ## Owner-approved transmission policy — 2026-10-13
 

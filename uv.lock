@@ -107,6 +107,21 @@ wheels = [
 ]
 
 [[package]]
+name = "azure-storage-queue"
+version = "12.18.2"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "azure-core" },
+    { name = "cryptography" },
+    { name = "isodate" },
+    { name = "typing-extensions" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/38/be/5689c08f141b455e2ad9f390ca40021fb5a2cbfb0b2401765212dc5b82bb/azure_storage_queue-12.18.2.tar.gz", hash = "sha256:54449b5b3c20007dee6cb729f0623faa25c4674ff51f147f042656071bc71686", size = 237807, upload-time = "2026-12-03T00:17:19.113Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/6c/99/b156f1d2a89258cd17423b909a8df22f60ad7d109f897495238eb1974128/azure_storage_queue-12.18.2-py3-none-any.whl", hash = "sha256:e130402e3535aff32ccca13ee8a73c4b735c642107c19c9da7c85aeac5a92fb5", size = 207357, upload-time = "2026-12-03T00:17:20.733Z" },
+]
+
+[[package]]
 name = "certifi"
 version = "2026.10.23"
 source = { registry = "https://pypi.org/simple" }
@@ -410,6 +425,15 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/f5/08/8eea9d4b8302028f3abb2c0813953f7aec26d33b7a8960ed760e65ff29fa/idna-3.20.tar.gz", hash = "sha256:a7db850025b95ded1eae8a46181a1a6c56c92c96f0e2b005d9ff8dc0210cab44", size = 216463, upload-time = "2026-09-17T14:11:04.752Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/58/a2/bb081bab032533a855d44de1d56f8e8426114ff1ba5d1f07a438a0a654f8/idna-3.20-py3-none-any.whl", hash = "sha256:ab7ae7122974553370f0bdb919e1a960b2cd1bc1ef0276416d896db81c14582c", size = 69583, upload-time = "2026-09-17T14:11:03.168Z" },
+]
+
+[[package]]
+name = "isodate"
+version = "0.7.2"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/54/4d/e940025e2ce31a8ce1202635910747e5a87cc3a6a6bb2d00973375014749/isodate-0.7.2.tar.gz", hash = "sha256:4cd1aa0f43ca76f4a6c6c0292a85f40b35ec2e43e315b59f06e6d32171a953e6", size = 29705, upload-time = "2024-10-08T23:04:11.5Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/15/aa/0aca39a37d3c7eb941ba736ede56d689e7be91cab5d9ca846bde3999eba6/isodate-0.7.2-py3-none-any.whl", hash = "sha256:28009937d8031054830160fce6d409ed342816b543597cece116d966c6d99e15", size = 22320, upload-time = "2024-10-08T23:04:09.501Z" },
 ]
 
 [[package]]
@@ -1048,6 +1072,7 @@ version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "azure-identity" },
+    { name = "azure-storage-queue" },
     { name = "fastapi" },
     { name = "numpy" },
     { name = "psycopg", extra = ["binary"] },
@@ -1072,6 +1097,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "azure-identity", specifier = ">=1.25,<2" },
+    { name = "azure-storage-queue", specifier = ">=12.13,<13" },
     { name = "fastapi", specifier = ">=0.162.0" },
     { name = "numpy", specifier = "==2.5.3" },
     { name = "psycopg", extras = ["binary"], specifier = "==3.3.6" },

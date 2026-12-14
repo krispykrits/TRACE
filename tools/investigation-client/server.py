@@ -1,7 +1,8 @@
-"""Serve the test client and forward its API requests to kubectl port-forward."""
-from http.client import HTTPConnection
+"""Serve the test client and forward its API requests to the IP-restricted Container Apps API."""
+from http.client import HTTPSConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+import os
 import re
 
 ROOT = Path(__file__).resolve().parent
@@ -61,7 +62,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.respond(400, b'Invalid content length')
         if length < 0 or length > 8192:
             return self.respond(413, b'Request too large')
-        connection = HTTPConnection('127.0.0.1', 18080, timeout=30)
+        connection = HTTPSConnection(API_HOST, timeout=90)
         try:
             connection.request(self.command, self.path[4:], body=self.rfile.read(length), headers={
                 'Authorization': authorization,
@@ -70,10 +71,13 @@ class Handler(BaseHTTPRequestHandler):
             response = connection.getresponse()
             self.respond(response.status, response.read(), response.getheader('Content-Type', 'application/json'))
         except OSError:
-            self.respond(502, b'Cannot reach the API. Check the kubectl port-forward.')
+            self.respond(502, b'Cannot reach the API. Check the API host and network.')
         finally:
             connection.close()
 
 if __name__ == '__main__':
+    API_HOST = os.environ.get('TRACE_API_HOST', '')
+    if not re.fullmatch(r'trace-api\.[a-z0-9-]+\.[a-z0-9-]+\.azurecontainerapps\.io', API_HOST):
+        raise SystemExit('Set TRACE_API_HOST to the trusted trace-api Container Apps FQDN.')
     print('Open http://localhost:8765')
     ThreadingHTTPServer(('127.0.0.1', 8765), Handler).serve_forever()

@@ -8,7 +8,9 @@
 flowchart TD
     Client["Investigation client"] -->|Entra token| API["FastAPI"]
     API -->|Submit, inspect or cancel| DB[("PostgreSQL")]
-    Worker["Investigation worker"] -->|Claim jobs and read evidence| DB
+    API -->|Wake| Queue["Azure Storage Queue"]
+    Queue --> Worker["Investigation worker"]
+    Worker -->|Claim jobs and read evidence| DB
     Worker --> Retrieval["Runbook search and read-only tools"]
     Retrieval --> Worker
     Worker -->|Approved context| Model["Azure AI Foundry"]
@@ -17,7 +19,7 @@ flowchart TD
     DB -->|Protected report| API
 ```
 
-The API and worker run separately on AKS from one Python image. The current source contains synthetic incidents. Investigation is read-only. A completed job can still require human review.
+The deployment target is two Azure Container Apps sharing one Python image. Both can scale to zero. The current source contains synthetic incidents. Investigation is read-only. A completed job can still require human review.
 
 [Local setup](docs/development.md) · [API](docs/api.md) · [Architecture](docs/architecture.md) · [Operations](docs/operations.md) · [Security](docs/security.md) · [Evaluation](evaluation/README.md)
 

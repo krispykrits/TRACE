@@ -49,6 +49,8 @@ class PostgresToolBackend:
         ).encode()
         names = (
             "AZURE_CLIENT_ID",
+            "IDENTITY_ENDPOINT",
+            "IDENTITY_HEADER",
             "AZURE_TENANT_ID",
             "AZURE_FEDERATED_TOKEN_FILE",
             "AZURE_AUTHORITY_HOST",

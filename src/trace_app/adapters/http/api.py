@@ -22,6 +22,7 @@ from trace_app.adapters.auth.entra import (
     Principal,
 )
 from trace_app.adapters.storage.postgres.jobs import PostgresJobs
+from trace_app.adapters.wake import notify, wake_queue
 from trace_app.investigation.assessment_context import AssessmentBoundaryError
 from trace_app.investigation.models import (
     Investigation,
@@ -83,6 +84,7 @@ def create_app(
     authenticator: Authenticator,
     grants: GrantReader,
     report_for: Callable[[Principal, str, str], object] | None = None,
+    wake: Callable[[], None] | None = None,
 ) -> FastAPI:
     app = FastAPI(title="TRACE API", docs_url=None, redoc_url=None, openapi_url=None)
 
@@ -162,6 +164,8 @@ def create_app(
             job = submission_for(context.principal).submit(
                 context.grant, **body.model_dump(), at=datetime.now(UTC)
             )
+            if job.status == "queued" and wake is not None:
+                wake()
             return _response(request, job)
         except StoreAccessError:
             raise HTTPException(403, "Access denied.") from None
@@ -258,6 +262,7 @@ def app_factory() -> FastAPI:
         os.environ["TRACE_ENTRA_API_CLIENT_ID"],
         os.environ["TRACE_ENTRA_DELEGATED_SCOPE"],
     )
+    queue = wake_queue()
     return create_app(
         lambda principal: InvestigationSubmission(
             PostgresJobs(dsn, principal=(principal.tenant_id, principal.object_id))
@@ -271,4 +276,5 @@ def app_factory() -> FastAPI:
             job_id,
             access_scope,
         ),
+        wake=(lambda: notify(queue)) if queue is not None else None,
     )

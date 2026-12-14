@@ -2,7 +2,7 @@
 
 ## Current gate applicability — owner revision 2026-10-16
 
-[ADR 0022](../adr/0022-sprint-06-readiness-and-sprint-07-diagnostics.md) and the [delivery matrix](capstone-project-plan.md#s6-readiness-and-s7-diagnostic-handoff) supersede the original S6 release sequencing: **S6 ends in local readiness; S7 owns actual Azure diagnostic acceptance**. The owner explicitly selected this split. The existing Azure connector/health check is distinct from the missing live comparison composition and from S8 AKS hosting.
+[ADR 0022](../adr/0022-sprint-06-readiness-and-sprint-07-diagnostics.md) and the [delivery matrix](capstone-project-plan.md#s6-readiness-and-s7-diagnostic-handoff) supersede the original S6 release sequencing: **S6 ends in local readiness; S7 owns actual Azure diagnostic acceptance**. The owner explicitly selected this split. The existing Azure connector/health check is distinct from the missing live comparison composition and from S8 Container Apps hosting.
 
 S6 #64 verifies offline comparison/rescore and protected review mechanics; [#88](https://github.com/krispykrits/TRACE/issues/88) fixes full authorized timeline completeness; #66/#67 verify local recovery/security; #68 performs clean-environment readiness and an actual owner handoff review. Scripted cause/support metrics remain descriptive or unmeasured for real-model quality. Full timeline completeness and critical local checks must pass; changing sprint scope does not erase the observed 0/12 completeness defect.
 
