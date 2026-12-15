@@ -42,7 +42,7 @@ The [publisher](../.github/workflows/publish-image.yml) checks the merged PR, pu
 | Report unavailable | Check status, current grants, source revision and review bindings. Use the protected API for inspection. |
 | Release regression | Stop promotion, check schema compatibility, select a previously approved digest in the platform workflow and verify both deployments. Preserve job and spending records. |
 
-Use the existing West US 3 Log Analytics workspace to trace one job across revisions. Substitute the approved investigation ID.
+After the Container Apps cutover, use the shared North Central US Log Analytics workspace `rdi-dev-f5ea75-logs`. Keep the TRACE app filter and substitute the approved investigation ID. Workspace readers can see logs from both projects.
 
 ```kusto
 ContainerAppConsoleLogs
